@@ -144,20 +144,31 @@ export function make({ settings, act }) {
     try { return JSON.parse(res.text.slice(res.text.indexOf("["), res.text.lastIndexOf("]") + 1)); } catch { throw new Error(`list_connected_browsers gave no list: ${clip(res.text, 300)}`); }
   }
   function choose(list, spec) {
-    if (!list.length) throw new Error("no Chrome browser is connected (is the Claude in Chrome extension running and signed in?)");
-    if (spec) {
+    if (spec && !/^local$/i.test(String(spec))) {
       const s = String(spec).toLowerCase();
       const hit = list.find((b) => b.deviceId === spec) || list.find((b) => String(b.name).toLowerCase() === s) ||
         list.find((b) => String(b.osPlatform).toLowerCase().includes(s) || (s === "mac" && /mac/i.test(b.osPlatform))) ||
         list.find((b) => String(b.name).toLowerCase().includes(s));
-      if (!hit) throw new Error(`no connected browser matches "${spec}": ${list.map((b) => `${b.name} (${b.osPlatform})`).join(", ")}`);
+      if (!hit) throw new Error(`no connected browser matches "${spec}": ${list.map((b) => `${b.name} (${b.osPlatform})`).join(", ") || "none connected"}`);
       return hit;
     }
-    return list.find((b) => b.isLocal) || list[0];
+    return list.find((b) => b.isLocal);
   }
   async function pickBrowser() {
-    const list = await listRaw();
-    const b = choose(list, wanted);
+    let list = await listRaw();
+    let b = choose(list, wanted);
+    if (!b) {
+      // No local Chrome is connected and the question did not name another: open the local Chrome (its profile for the
+      // signed-in claude account) and wait for its extension to connect. Never fall back to another machine's browser.
+      await run(profileBin(), [], 20_000);
+      const until = Date.now() + (Number(settings?.LOCAL_WAIT_MS) || 20_000);
+      while (!b && Date.now() < until) {
+        await new Promise((r) => setTimeout(r, 1000));
+        list = await listRaw();
+        b = choose(list, wanted);
+      }
+      if (!b) throw new Error(`no local Chrome connected: none of ${list.map((x) => `${x.name} (${x.osPlatform})`).join(", ") || "no browsers"} is on this machine, and running ${profileBin()} did not bring its Claude in Chrome extension online within ${Math.round((Number(settings?.LOCAL_WAIT_MS) || 20_000) / 1000)} s. Nothing was done on another machine's browser; name it in the question (for example "on the Mac") to use it.`);
+    }
     const r = readContent(await rpc("tools/call", { name: "select_browser", arguments: { deviceId: b.deviceId } }));
     if (r.isError) throw new Error(`select_browser: ${clip(r.text, 300)}`);
     selected = b;
@@ -201,10 +212,29 @@ export function make({ settings, act }) {
     for (const t of g.tabs) if (old.includes(t.tabId) && !owned.has(t.tabId)) await call("tabs_close_mcp", { tabId: t.tabId }).catch(() => {});
     persist();
   }
+  // Creating the Claude tab group is done by one process at a time: two asks that both see "no group" would both call
+  // createIfEmpty, and the second gets the first one's empty tab back and must not take it for its own.
+  async function withGroupLock(fn) {
+    const lock = path.join(stateRoot(), "chrome-group.lock");
+    fs.mkdirSync(stateRoot(), { recursive: true });
+    const until = Date.now() + 40_000;
+    for (;;) {
+      try { fs.writeFileSync(lock, String(process.pid), { flag: "wx" }); break; } catch {
+        let holder = 0; try { holder = Number(fs.readFileSync(lock, "utf8")); } catch { /* released */ }
+        if (holder && !alive(holder)) { try { fs.unlinkSync(lock); } catch { /* raced */ } continue; }
+        if (Date.now() > until) { try { fs.unlinkSync(lock); } catch { /* raced */ } continue; }
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    }
+    try { return await fn(); } finally { try { fs.unlinkSync(lock); } catch { /* gone */ } }
+  }
   async function newTab() {
     await server();
     await sweep();
     for (const id of blank) return id;
+    return withGroupLock(newTabLocked);
+  }
+  async function newTabLocked() {
     const g = await groupTabs(false);
     if (!g.tabs.length) {
       // no group yet: this creates one in a new window with one empty tab, which is the kit's own

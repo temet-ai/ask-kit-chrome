@@ -149,3 +149,40 @@ test("profiles() reports a helper failure", async () => {
   await assert.rejects(kit().profiles(), /chrome-profile list failed/);
   await assert.rejects(kit().openProfile("--evil"), /name an account/);
 });
+
+test("two asks at once: each owns its own tab and one's closeAll leaves the other's open", async () => {
+  fs.rmSync(path.join(state, "chrome-group.json"), { force: true });
+  process.env.FAKE_DELAY = "200"; // both see "no group" before either creates it
+  const a = kit(), b = kit();
+  const [ra, rb] = await Promise.all([a.open("https://example.com"), b.open("https://example.com")]);
+  delete process.env.FAKE_DELAY;
+  assert.notEqual(ra.tabId, rb.tabId, "the two asks must not share a tab");
+  await a.closeAll();
+  const left = (await b.tabs()).tabs.map((t) => t.tabId);
+  assert.ok(left.includes(rb.tabId), "b's tab survives a's closeAll");
+  assert.equal((await b.text(rb.tabId)).text.includes("documentation examples"), true);
+  await b.closeAll(); await a.stop(); await b.stop();
+});
+
+test("no local Chrome: the helper is run, the local browser is awaited and selected, never the Mac", async () => {
+  const flag = path.join(state, "local-up");
+  const helper = path.join(state, "fake-chrome-profile.sh");
+  fs.writeFileSync(helper, `#!/bin/sh\ntouch "${flag}"\n`, { mode: 0o755 });
+  fs.rmSync(flag, { force: true });
+  process.env.FAKE_LOCAL_FILE = flag;
+  try {
+    const k = kit(false, { CHROME_PROFILE_BIN: helper });
+    assert.equal((await k.browsers()).selected.osPlatform, "Linux");
+    assert.ok(fs.existsSync(flag));
+    await k.stop();
+
+    fs.rmSync(flag, { force: true });
+    const never = kit(false, { CHROME_PROFILE_BIN: "/bin/true", LOCAL_WAIT_MS: 1500 });
+    await assert.rejects(never.tabs(), /no local Chrome connected.*Browser 2 \(macOS\).*Nothing was done on another machine/);
+    assert.ok(!names().slice(-3).includes("tabs_context_mcp"), "nothing ran on the Mac");
+
+    const mac = kit(false, { CHROME_PROFILE_BIN: "/bin/false" });
+    assert.equal((await mac.use("mac")).selected.osPlatform, "macOS");
+    await mac.stop();
+  } finally { delete process.env.FAKE_LOCAL_FILE; }
+});

@@ -5,10 +5,12 @@ import readline from "node:readline";
 
 const LOG = process.env.FAKE_LOG;
 const log = (o) => LOG && fs.appendFileSync(LOG, JSON.stringify(o) + "\n");
-const BROWSERS = [
+const ALL = [
   { deviceId: "dev-linux", name: "Browser 1", osPlatform: "Linux", connectedAt: 1, isLocal: true },
   { deviceId: "dev-mac", name: "Browser 2", osPlatform: "macOS", connectedAt: 2, isLocal: false },
 ];
+// FAKE_LOCAL_FILE: the Linux browser is connected only while that file exists
+const browsers = () => ALL.filter((b) => !(b.isLocal && process.env.FAKE_LOCAL_FILE && !fs.existsSync(process.env.FAKE_LOCAL_FILE)));
 const PAGES = {
   "https://example.com/": { title: "Example Domain", text: "Example Domain\nThis domain is for use in documentation examples.\nLearn more" },
   "https://secret.invalid/?token=abc123&x=1": { title: "Secret", text: "tokenised" },
@@ -26,9 +28,9 @@ const reply = (id, content, isError = false) => process.stdout.write(JSON.string
 const text = (t) => ({ type: "text", text: t });
 
 function tool(name, a) {
-  if (name === "list_connected_browsers") return [text(JSON.stringify(BROWSERS)), text(selected ? "picked" : ASK)];
+  if (name === "list_connected_browsers") return [text(JSON.stringify(browsers())), text(selected ? "picked" : ASK)];
   if (name === "select_browser") {
-    const b = BROWSERS.find((x) => x.deviceId === a.deviceId);
+    const b = browsers().find((x) => x.deviceId === a.deviceId);
     if (!b) return { err: [text(`No connected browser has deviceId "${a.deviceId}".`)] };
     selected = b; return [text(`Selected browser "${b.name}".`)];
   }
@@ -68,6 +70,7 @@ rl.on("line", (line) => {
   if (m.method === "tools/call") {
     log({ name: m.params.name, args: m.params.arguments });
     if (m.params.arguments?.text === "HANG") return; // never answers
+    if (process.env.FAKE_DELAY && m.params.name === "tabs_context_mcp") { load(); const r0 = tool(m.params.name, m.params.arguments ?? {}); save(); return setTimeout(() => (Array.isArray(r0) ? reply(m.id, r0) : reply(m.id, r0.err, true)), Number(process.env.FAKE_DELAY)); }
     load();
     const r = tool(m.params.name, m.params.arguments ?? {});
     save();

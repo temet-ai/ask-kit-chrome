@@ -42,7 +42,8 @@ Safety:
 
 - It opens pages in new tabs it creates and closes only those. It never closes, reloads or navigates a tab it did not open
   unless the caller asked for a change. Tabs a dead run left behind are closed by the next run; a live run's are not touched.
-- It selects the browser itself: the local one, or the one the question names ("on the Mac"). It never asks you to pick.
+- It selects the browser itself: the local one, or the one the question names ("on the Mac"). It never asks you to pick. If no local Chrome is connected it runs `chrome-profile` to open it and waits up to 20 s; it never falls back to another machine's browser.
+- Several asks can run at once: each process owns only the tabs it opened, and creating the tab group is serialised with a lock.
 - It never triggers alert, confirm or prompt dialogs, and opens only http and https URLs without credentials in them.
 - Tokens, keys and codes in URLs it reports are masked. Screenshots are files; only the path goes to the model.
 - The MCP server is killed when it stops answering, after 10 minutes idle, and when the process ends.
