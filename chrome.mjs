@@ -208,9 +208,51 @@ export function make({ settings, act }) {
     if (swept) return; swept = true;
     const old = readTabs().filter((e) => e.pid !== process.pid && !alive(e.pid)).map((e) => e.id);
     if (!old.length) return;
-    const g = await groupTabs(false);
-    for (const t of g.tabs) if (old.includes(t.tabId) && !owned.has(t.tabId)) await call("tabs_close_mcp", { tabId: t.tabId }).catch(() => {});
+    await withGroupLock(async () => {
+      const g = await groupTabs(false);
+      for (const t of g.tabs) if (old.includes(t.tabId) && !owned.has(t.tabId)) await closeOrPark(t.tabId).catch(() => {});
+    });
     persist();
+  }
+  // Closing the group's last tab closes its window, and the next ask then opens a new window: the person sees Chrome
+  // windows open and close on every question. So the last tab is parked on a blank page instead, and the next ask takes
+  // it. If the blank page does not load, the tab is closed: a parked tab never keeps a signed-in page on screen. Call
+  // this only while holding the group lock.
+  const parkedFile = () => path.join(stateRoot(), "chrome-parked.json");
+  const readParked = () => { try { return JSON.parse(fs.readFileSync(parkedFile(), "utf8")).id ?? null; } catch { return null; } };
+  const writeParked = (id) => { try { fs.mkdirSync(stateRoot(), { recursive: true }); fs.writeFileSync(parkedFile(), JSON.stringify({ id })); } catch { /* best effort */ } };
+  const BLANK = /^(about:blank|chrome:\/\/newtab\/?)$/;
+  // The extension's navigate refuses about:blank ("Invalid URL"), so the page itself is sent there. Its beforeunload
+  // handlers are cleared first, so leaving it never raises a "Leave site?" dialog.
+  const TO_BLANK = "window.onbeforeunload = null; addEventListener('beforeunload', (e) => e.stopImmediatePropagation(), true); location.replace('about:blank'); 'parked'";
+  async function toBlank(id) {
+    const r = await call("javascript_tool", { action: "javascript_exec", text: TO_BLANK, tabId: id }).catch((e) => ({ isError: true, text: e.message }));
+    if (r.isError) return false;
+    for (let i = 0; i < 15; i++) {
+      const t = (await groupTabs(false)).tabs.find((x) => x.tabId === id);
+      if (!t) return false;
+      if (BLANK.test(String(t.url))) return true;
+      await new Promise((res) => setTimeout(res, 200));
+    }
+    return false;
+  }
+  async function closeOrPark(id) {
+    const g = await groupTabs(false);
+    if (g.tabs.length <= 1 && g.tabs.some((t) => t.tabId === id) && (await toBlank(id))) {
+      writeParked(id);
+      return { isError: false, text: "parked: the Claude group's last tab is kept on a blank page so its window stays open" };
+    }
+    return call("tabs_close_mcp", { tabId: id });
+  }
+  // The parked tab is taken only while it is still blank (the person may have used it since) and no live ask owns it
+  // (Chrome numbers tabs afresh after a restart, so an old parked id can name someone else's tab).
+  function takeParked(g) {
+    const id = readParked();
+    if (id == null) return null;
+    const t = g.tabs.find((x) => x.tabId === id);
+    const ownedElsewhere = readTabs().some((e) => e.id === id && e.pid !== process.pid && alive(e.pid));
+    writeParked(null);
+    return t && BLANK.test(String(t.url)) && !ownedElsewhere && !owned.has(id) ? id : null;
   }
   // Creating the Claude tab group is done by one process at a time: two asks that both see "no group" would both call
   // createIfEmpty, and the second gets the first one's empty tab back and must not take it for its own.
@@ -236,6 +278,8 @@ export function make({ settings, act }) {
   }
   async function newTabLocked() {
     const g = await groupTabs(false);
+    const parked = takeParked(g);
+    if (parked != null) { own(parked, true); return parked; }
     if (!g.tabs.length) {
       // no group yet: this creates one in a new window with one empty tab, which is the kit's own
       const c = await groupTabs(true);
@@ -371,7 +415,7 @@ export function make({ settings, act }) {
     needTab(tab);
     if (!owned.has(tab)) deny(`tab ${tab} was not opened by this kit; closing it needs closeOther with act`);
     disown(tab); SEEN.delete(tab);
-    const r = await call("tabs_close_mcp", { tabId: tab });
+    const r = await withGroupLock(() => closeOrPark(tab));
     return { tabId: tab, closed: !r.isError, said: clip(r.text, 200) };
   }
   async function closeAll() {

@@ -60,7 +60,7 @@ test("open creates a group, reuses its empty tab, reads the page and masks token
   assert.match(s.finalUrl, /token=\*\*\*/);
   const closed = await k.closeAll();
   assert.equal(closed.closed.every((c) => c.closed), true);
-  assert.equal((await k.tabs()).tabs.length, 0);
+  assert.deepEqual((await k.tabs()).tabs.map((t) => [t.url, t.kitTab]), [["about:blank", false]], "the last tab is parked, not closed");
   await k.stop();
 });
 
@@ -87,9 +87,10 @@ test("it never closes or navigates a tab it did not open", async () => {
 test("acting functions need act and run with it", async () => {
   const k = kit(false);
   const { tabId } = await k.open("https://example.com");
+  const start = calls().length;
   for (const f of [() => k.click(tabId, { x: 1, y: 2 }), () => k.type(tabId, "x"), () => k.key(tabId, "Enter"), () => k.formInput(tabId, "ref_1", "v"), () => k.js(tabId, "1"), () => k.upload(tabId, "ref_1", ["/etc/hostname"]), () => k.uploadImage(tabId, "ss_1", { x: 1, y: 1 })])
     await assert.rejects(f(), /not in this ask/);
-  assert.ok(!names().some((n) => ["form_input", "javascript_tool", "file_upload", "upload_image"].includes(n)));
+  assert.ok(!calls().slice(start).some((c) => ["form_input", "javascript_tool", "file_upload", "upload_image"].includes(c.name)));
   await k.closeAll(); await k.stop();
 
   const a = kit(true);
@@ -148,6 +149,45 @@ test("a missing claude binary is a plain error", async () => {
 test("profiles() reports a helper failure", async () => {
   await assert.rejects(kit().profiles(), /chrome-profile list failed/);
   await assert.rejects(kit().openProfile("--evil"), /name an account/);
+});
+
+// Closing the group's last tab closes its Chrome window, so every ask would open and close a window on the person's screen.
+test("the group's last tab is parked on a blank page, and the next ask takes it instead of opening a window", async () => {
+  const k = kit();
+  const { tabId } = await k.open("https://example.com");
+  await k.closeAll();
+  assert.deepEqual((await k.tabs()).tabs.map((t) => [t.tabId, t.url, t.kitTab]), [[tabId, "about:blank", false]]);
+  const before = calls().length;
+  const again = await k.open("https://example.com");
+  assert.equal(again.tabId, tabId, "the parked tab is reused");
+  assert.ok(!calls().slice(before).some((c) => c.name === "tabs_create_mcp" || c.args?.createIfEmpty), "no new tab, no new window");
+  await k.closeAll(); await k.stop();
+});
+
+test("a parked tab the person has used since is left alone", async () => {
+  const k = kit();
+  const { tabId } = await k.open("https://example.com");
+  await k.closeAll();
+  const sf = process.env.FAKE_STATE, j = JSON.parse(fs.readFileSync(sf, "utf8"));
+  j.tabs = j.tabs.map(([id, t]) => [id, id === tabId ? { ...t, url: "https://mail.example.com/", title: "Inbox" } : t]);
+  fs.writeFileSync(sf, JSON.stringify(j)); // the person typed a URL into the parked tab
+  const r = await k.open("https://example.com");
+  assert.notEqual(r.tabId, tabId);
+  await k.closeAll();
+  assert.deepEqual((await k.tabs()).tabs.map((t) => [t.tabId, t.url]), [[tabId, "https://mail.example.com/"]], "the person's tab is untouched");
+  await k.stop();
+});
+
+test("a tab whose page will not go blank is closed, not left showing the page", async () => {
+  fs.rmSync(process.env.FAKE_STATE, { force: true });
+  process.env.FAKE_NO_BLANK = "1";
+  try {
+    const k = kit();
+    await k.open("https://example.com");
+    await k.closeAll();
+    assert.equal((await k.tabs()).tabs.length, 0);
+    await k.stop();
+  } finally { delete process.env.FAKE_NO_BLANK; }
 });
 
 test("two asks at once: each owns its own tab and one's closeAll leaves the other's open", async () => {

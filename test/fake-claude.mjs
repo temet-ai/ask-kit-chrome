@@ -47,7 +47,7 @@ function tool(name, a) {
   if (a.tabId != null && !tabs.has(a.tabId)) return { err: [text(`Tab ${a.tabId} is not in Claude's tab group for this session.`)] };
   const t = tabs.get(a.tabId);
   switch (name) {
-    case "navigate": { const u = new URL(a.url).href; const p = PAGES[u] ?? { title: u, text: "" }; t.url = u; t.title = p.title; t.text = p.text; t.logs = []; return [text(`Navigated to ${u}`), ctx(a.tabId), text(NAG)]; }
+    case "navigate": { if (!/^https?:/.test(a.url)) return { err: [text(`Failed to navigate: Invalid URL: ${a.url}`)] }; const u = new URL(a.url).href; const p = PAGES[u] ?? { title: u, text: "" }; t.url = u; t.title = p.title; t.text = p.text; t.logs = []; return [text(`Navigated to ${u}`), ctx(a.tabId), text(NAG)]; }
     case "get_page_text": return [text(`Title: ${t.title}\nURL: ${t.url}\nSource element: <body>\n---\n${t.text ?? ""}`), ctx(a.tabId)];
     case "read_page": return [text(`heading "${t.title}" [ref_1]\nlink "Learn more" [ref_2] href="https://iana.org/x?key=zzz"\n\nViewport: 100x100`), ctx(a.tabId)];
     case "find": return [text(`1 element shares words with the query:\nref_2 link "Learn more"`), ctx(a.tabId)];
@@ -56,7 +56,12 @@ function tool(name, a) {
     case "computer":
       if (a.action === "screenshot" || a.action === "zoom") return [text("Successfully captured screenshot (1x1, png) - ID: ss_1"), ctx(a.tabId), { type: "image", mimeType: "image/png", data: Buffer.from("PNGDATA").toString("base64") }];
       return [text(`did ${a.action}`), ctx(a.tabId)];
-    case "javascript_tool": return [text(`ran: ${a.text}`), ctx(a.tabId)];
+    case "javascript_tool":
+      if (a.text.includes("location.replace('about:blank')")) {
+        if (process.env.FAKE_NO_BLANK) return { err: [text("Script failed: the page blocks it")] };
+        t.url = "about:blank"; t.title = "about:blank"; t.text = "";
+      }
+      return [text(`ran: ${a.text}`), ctx(a.tabId)];
     case "form_input": case "file_upload": case "upload_image": return [text("ok"), ctx(a.tabId)];
     case "tabs_close_mcp": tabs.delete(a.tabId); if (!tabs.size) group = null; return [text(`Closed tab ${a.tabId}.`), ctx()];
   }
