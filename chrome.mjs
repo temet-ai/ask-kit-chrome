@@ -1,0 +1,455 @@
+// A client for the person's own, signed-in Chrome, reached through the Claude in Chrome extension.
+// The extension talks to a stdio MCP server that the claude binary ships (`claude --claude-in-chrome-mcp`,
+// newline-delimited JSON-RPC). This module starts one such server per REPL, selects a browser itself (the
+// local one unless the question names another), and wraps the server's tools as functions.
+//
+// Four checks. (1) The kit opens pages only in tabs it created and closes only those; it never reloads,
+// navigates or closes a tab it did not open unless the caller asked for a change (`act`). (2) Everything that
+// changes a page (click, type, keys, form fields, JavaScript, file upload, closing or navigating someone
+// else's tab) needs `act`. (3) No alert, confirm or prompt dialog is ever triggered by the kit's own code.
+// (4) The MCP server is killed when it stops answering, when it has been idle, and when the process ends.
+import { spawn, execFile } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const notInThisAsk = (what) => {
+  throw new Error(`not in this ask: ${what} changes things, and the caller did not ask for a change (act: true), so nothing was done. Answer what you can, and say that this needs \`ask\` with act: true. Do not look for another way to do it.`);
+};
+const deny = (why) => {
+  throw new Error(`not allowed: ${why}`);
+};
+
+const LINK_LOCAL = /^(169\.254\.|\[?fe80:|metadata\.google\.internal$)/i;
+export function checkUrl(u) {
+  let x;
+  try { x = new URL(/^[a-z][a-z0-9+.-]*:/i.test(u) ? u : "https://" + u); } catch { deny(`"${u}" is not a URL`); }
+  if (x.protocol !== "http:" && x.protocol !== "https:") deny(`only http and https pages are opened (got ${x.protocol}); chrome:, file:, javascript: and data: are not`);
+  if (LINK_LOCAL.test(x.hostname)) deny("link-local and cloud metadata addresses are not opened");
+  if (x.username || x.password) deny("a URL with a user name or password is not opened; credentials are never sent");
+  return x.href;
+}
+
+const SECRET = /([?&#;](?:token|access_token|id_token|refresh_token|key|api_?key|secret|password|passwd|pwd|auth|authorization|sig|signature|session|sid|code|state)=)[^&#\s"'<>)]+/gi;
+export const mask = (s) => String(s ?? "").replace(SECRET, "$1***");
+const clip = (s, n) => (String(s ?? "").length > n ? String(s).slice(0, n) + "…" : String(s ?? ""));
+const DIALOG = /(^|[^\w$.])(window\.)?(alert|confirm|prompt)\s*\(/;
+
+// The kit's own report of the MCP server's reply: text items without the usage nags and the tab-context footer.
+function readContent(res) {
+  const items = res?.content ?? [];
+  const texts = [], images = [];
+  let tabContext = "";
+  for (const it of items) {
+    if (it.type === "image") { images.push(it); continue; }
+    const t = String(it.text ?? "");
+    if (t.startsWith("<system-reminder>")) continue;
+    if (/^\s*Tab Context:/.test(t)) { tabContext = t; continue; }
+    texts.push(t);
+  }
+  return { text: texts.join("\n").trim(), images, tabContext, isError: !!res?.isError };
+}
+function parseTabContext(t) {
+  const tabs = [];
+  for (const m of String(t).matchAll(/tabId (\d+): "((?:[^"\\]|\\.)*)" \("((?:[^"\\]|\\.)*)"\)/g)) tabs.push({ tabId: Number(m[1]), title: m[2], url: m[3] });
+  return tabs;
+}
+
+export function make({ settings, act }) {
+  const canAct = !!act;
+  const bin = () => {
+    const b = settings?.CLAUDE_BIN;
+    if (!b) throw new Error("CLAUDE_BIN is not set: no claude binary was found. Set CLAUDE_BIN to the claude executable.");
+    return b;
+  };
+  const stateRoot = () => process.env.ASK_KIT_STATE || path.join(os.homedir(), ".local", "state", "ask-kit");
+  const shotsDir = () => path.join(stateRoot(), "chrome-shots");
+  const tabsFile = () => path.join(stateRoot(), "chrome-tabs.json");
+
+  // ---- the MCP server -----------------------------------------------------------------------
+  let proc = null, nextId = 0, buf = "", ready = null;
+  const waiting = new Map();
+  let selected = null;       // {deviceId, name, osPlatform, isLocal}
+  let wanted = null;         // what the caller asked for (use())
+  const SEEN = new Set();    // tabs whose console and network capture is attached
+  const owned = new Set();   // tabs this kit created in this process
+  const blank = new Set();   // owned tabs that are still empty
+  const idle = new Map();    // tab -> timer
+  let swept = false;
+
+  function killServer(why) {
+    const p = proc;
+    proc = null; ready = null; selected = null; buf = "";
+    for (const [, w] of waiting) w.reject(new Error(`the Chrome MCP server was stopped: ${why}`));
+    waiting.clear();
+    if (p) { try { p.kill("SIGKILL"); } catch { /* gone */ } }
+  }
+  process.on("exit", () => { if (proc) { try { proc.kill("SIGKILL"); } catch { /* gone */ } } });
+
+  function rpc(method, params, timeoutMs = 45_000) {
+    if (!proc) throw new Error("no MCP server");
+    const id = ++nextId;
+    const p = proc;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { waiting.delete(id); killServer(`${method} took more than ${Math.round(timeoutMs / 1000)} s`); reject(new Error(`the Chrome MCP server did not answer ${method} in ${Math.round(timeoutMs / 1000)} s and was stopped`)); }, timeoutMs);
+      waiting.set(id, { resolve: (v) => { clearTimeout(timer); resolve(v); }, reject: (e) => { clearTimeout(timer); reject(e); } });
+      p.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+    });
+  }
+
+  async function server() {
+    if (proc && ready) { await ready; return; }
+    const p = spawn(bin(), ["--claude-in-chrome-mcp"], { stdio: ["pipe", "pipe", "ignore"] });
+    proc = p;
+    p.on("error", (e) => { if (proc === p) killServer(`spawn failed: ${e.message}`); });
+    p.on("exit", () => { if (proc === p) killServer("it exited"); });
+    p.stdin.on("error", () => {});
+    p.stdout.on("data", (d) => {
+      buf += d;
+      let i;
+      while ((i = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, i); buf = buf.slice(i + 1);
+        let m; try { m = JSON.parse(line); } catch { continue; }
+        const w = waiting.get(m.id);
+        if (!w) continue;
+        waiting.delete(m.id);
+        if (m.error) w.reject(new Error(m.error.message ?? JSON.stringify(m.error))); else w.resolve(m.result);
+      }
+    });
+    ready = (async () => {
+      await rpc("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "ask-kit-chrome", version: "0.1.0" } }, 20_000);
+      p.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+      await pickBrowser();
+    })();
+    try { await ready; } catch (e) { killServer("start failed"); throw e; }
+  }
+
+  // Raw call: returns {text, images, tabContext, isError}.
+  async function call(name, args = {}, timeoutMs = 45_000) {
+    await server();
+    const res = await rpc("tools/call", { name, arguments: args }, timeoutMs);
+    return readContent(res);
+  }
+  // A call that must work: an error reply throws with the server's words.
+  async function ok(name, args, timeoutMs) {
+    const r = await call(name, args, timeoutMs);
+    if (r.isError) throw new Error(`${name}: ${mask(clip(r.text, 600))}`);
+    return r;
+  }
+
+  // ---- browsers -----------------------------------------------------------------------------
+  async function listRaw() {
+    // list_connected_browsers must not go through server(): pickBrowser calls it while the server starts.
+    const res = readContent(await rpc("tools/call", { name: "list_connected_browsers", arguments: {} }));
+    try { return JSON.parse(res.text.slice(res.text.indexOf("["), res.text.lastIndexOf("]") + 1)); } catch { throw new Error(`list_connected_browsers gave no list: ${clip(res.text, 300)}`); }
+  }
+  function choose(list, spec) {
+    if (!list.length) throw new Error("no Chrome browser is connected (is the Claude in Chrome extension running and signed in?)");
+    if (spec) {
+      const s = String(spec).toLowerCase();
+      const hit = list.find((b) => b.deviceId === spec) || list.find((b) => String(b.name).toLowerCase() === s) ||
+        list.find((b) => String(b.osPlatform).toLowerCase().includes(s) || (s === "mac" && /mac/i.test(b.osPlatform))) ||
+        list.find((b) => String(b.name).toLowerCase().includes(s));
+      if (!hit) throw new Error(`no connected browser matches "${spec}": ${list.map((b) => `${b.name} (${b.osPlatform})`).join(", ")}`);
+      return hit;
+    }
+    return list.find((b) => b.isLocal) || list[0];
+  }
+  async function pickBrowser() {
+    const list = await listRaw();
+    const b = choose(list, wanted);
+    const r = readContent(await rpc("tools/call", { name: "select_browser", arguments: { deviceId: b.deviceId } }));
+    if (r.isError) throw new Error(`select_browser: ${clip(r.text, 300)}`);
+    selected = b;
+  }
+
+  // ---- tabs ---------------------------------------------------------------------------------
+  // Which tabs each REPL process opened, so a later process can close what a dead one left behind and never touches a live one's.
+  const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; } };
+  const readTabs = () => { try { return JSON.parse(fs.readFileSync(tabsFile(), "utf8")).tabs ?? []; } catch { return []; } };
+  const persist = () => {
+    try {
+      const keep = readTabs().filter((e) => e.pid !== process.pid && alive(e.pid));
+      fs.mkdirSync(stateRoot(), { recursive: true });
+      fs.writeFileSync(tabsFile(), JSON.stringify({ tabs: [...keep, ...[...owned].map((id) => ({ id, pid: process.pid }))] }));
+    } catch { /* best effort */ }
+  };
+  const own = (id, isBlank) => { owned.add(id); if (isBlank) blank.add(id); persist(); touch(id); };
+  const disown = (id) => { owned.delete(id); blank.delete(id); const t = idle.get(id); if (t) clearTimeout(t); idle.delete(id); persist(); };
+  const touch = (id) => {
+    if (!owned.has(id)) return;
+    clearTimeout(idle.get(id));
+    const t = setTimeout(() => { close(id).catch(() => {}); }, 10 * 60_000);
+    t.unref?.();
+    idle.set(id, t);
+  };
+  const requireOwned = (tab, what) => { if (!owned.has(tab)) deny(`tab ${tab} was not opened by this kit, so ${what} is not done to it without act`); };
+  const needTab = (tab) => { if (!Number.isInteger(tab)) throw new Error("tab must be a tab id (a number from tabs() or open())"); return tab; };
+
+  async function groupTabs(create) {
+    const r = await call("tabs_context_mcp", create ? { createIfEmpty: true } : {});
+    let j = null;
+    try { j = JSON.parse(r.text.slice(r.text.indexOf("{"), r.text.lastIndexOf("}") + 1)); } catch { /* no group */ }
+    return { raw: r, tabs: j?.availableTabs ?? [], selectedTabId: j?.selectedTabId, groupId: j?.tabGroupId };
+  }
+  // Close tabs an earlier, dead REPL of this kit opened and never closed.
+  async function sweep() {
+    if (swept) return; swept = true;
+    const old = readTabs().filter((e) => e.pid !== process.pid && !alive(e.pid)).map((e) => e.id);
+    if (!old.length) return;
+    const g = await groupTabs(false);
+    for (const t of g.tabs) if (old.includes(t.tabId) && !owned.has(t.tabId)) await call("tabs_close_mcp", { tabId: t.tabId }).catch(() => {});
+    persist();
+  }
+  async function newTab() {
+    await server();
+    await sweep();
+    for (const id of blank) return id;
+    const g = await groupTabs(false);
+    if (!g.tabs.length) {
+      // no group yet: this creates one in a new window with one empty tab, which is the kit's own
+      const c = await groupTabs(true);
+      const t = c.tabs[0];
+      if (!t) throw new Error(`could not create a tab group: ${clip(c.raw.text, 300)}`);
+      own(t.tabId, true);
+      return t.tabId;
+    }
+    const r = await ok("tabs_create_mcp", {});
+    const id = Number(/Tab ID:\s*(\d+)/.exec(r.text)?.[1]);
+    if (!id) throw new Error(`tabs_create_mcp gave no tab id: ${clip(r.text, 300)}`);
+    own(id, true);
+    return id;
+  }
+
+  const shape = (t) => ({ tabId: t.tabId, title: clip(t.title, 200), url: mask(clip(t.url, 400)), kitTab: owned.has(t.tabId) });
+
+  // ---- the functions ------------------------------------------------------------------------
+  async function use(spec) { wanted = spec || null; if (proc) killServer("browser changed"); await server(); return { selected }; }
+  async function browsers() {
+    await server();
+    return { selected, browsers: (await listRaw()).map(({ deviceId, name, osPlatform, isLocal }) => ({ deviceId, name, osPlatform, isLocal, selected: deviceId === selected?.deviceId })) };
+  }
+  async function tabs() {
+    await server(); await sweep();
+    const g = await groupTabs(false);
+    return {
+      browser: selected?.name, platform: selected?.osPlatform,
+      tabs: g.tabs.map(shape),
+      note: "Only the tabs in Chrome's Claude tab group are visible to this kit, not every tab of the browser. tabs with kitTab: true were opened by this kit.",
+    };
+  }
+  async function open(url, o = {}) {
+    const href = checkUrl(url);
+    const id = await newTab();
+    try {
+      if (o.capture) { SEEN.add(id); await call("read_console_messages", { tabId: id, pattern: ".", limit: 1 }, 90_000); await call("read_network_requests", { tabId: id, limit: 1 }, 90_000); }
+      const nav = await ok("navigate", { url: href, tabId: id }, 60_000);
+      blank.delete(id); touch(id);
+      const now = parseTabContext(nav.tabContext).find((t) => t.tabId === id);
+      const out = { tabId: id, requested: mask(href), finalUrl: mask(now?.url ?? href), title: now?.title, navigated: mask(nav.text.slice(0, 200)) };
+      if (o.text !== false) {
+        const t = await call("get_page_text", { tabId: id, max_chars: Math.min(Number(o.textLimit) || 6000, 50_000) }, 60_000);
+        const m = /^Title:\s*(.*)\nURL:\s*(.*)\n(?:Source element:.*\n)?---\n?/.exec(t.text);
+        out.title = m?.[1] ?? out.title;
+        out.pageUrl = m ? mask(m[2]) : undefined;
+        out.text = mask(m ? t.text.slice(m[0].length) : t.text);
+        if (t.isError) out.textError = clip(t.text, 300);
+      }
+      return out;
+    } catch (e) { await close(id).catch(() => {}); throw e; }
+  }
+  async function go(tab, url) {
+    needTab(tab);
+    if (!owned.has(tab) && !canAct) notInThisAsk(`navigating tab ${tab}, which this kit did not open`);
+    const href = checkUrl(url);
+    const r = await ok("navigate", { url: href, tabId: tab }, 60_000);
+    blank.delete(tab); touch(tab);
+    return { tabId: tab, finalUrl: mask(parseTabContext(r.tabContext).find((t) => t.tabId === tab)?.url ?? href) };
+  }
+  async function text(tab, o = {}) {
+    needTab(tab); touch(tab);
+    const r = await ok("get_page_text", { tabId: tab, max_chars: Math.min(Number(o.limit) || 6000, 50_000) }, 60_000);
+    return { tabId: tab, text: mask(r.text) };
+  }
+  async function tree(tab, o = {}) {
+    needTab(tab); touch(tab);
+    const args = { tabId: tab, filter: o.filter === "all" ? "all" : "interactive", max_chars: Math.min(Number(o.limit) || 8000, 50_000) };
+    if (o.depth) args.depth = Number(o.depth);
+    if (o.ref) args.ref_id = String(o.ref);
+    const r = await ok("read_page", args, 60_000);
+    return { tabId: tab, tree: mask(r.text) };
+  }
+  async function find(tab, query) {
+    needTab(tab); touch(tab);
+    const r = await ok("find", { tabId: tab, query: String(query) }, 60_000);
+    return { tabId: tab, query, result: mask(r.text) };
+  }
+  async function saveImage(r, tag) {
+    const img = r.images[0];
+    if (!img) throw new Error(`no image came back: ${clip(r.text, 300)}`);
+    fs.mkdirSync(shotsDir(), { recursive: true });
+    const ext = /png/i.test(img.mimeType ?? "") ? "png" : "jpg";
+    const file = path.join(shotsDir(), `${tag}-${Date.now()}.${ext}`);
+    fs.writeFileSync(file, Buffer.from(img.data, "base64"));
+    return { path: file, info: /Successfully captured[^\n]*/.exec(r.text)?.[0] };
+  }
+  async function screenshot(tab, o = {}) {
+    needTab(tab); touch(tab);
+    const args = { action: "screenshot", tabId: tab };
+    if (o.scale) args.scale = Math.max(0.1, Math.min(Number(o.scale), 1));
+    const r = await ok("computer", args, 60_000);
+    return { tabId: tab, ...(await saveImage(r, "shot")), note: "the image is a file: look at it with a tool that can see images; this kit does not describe it" };
+  }
+  async function zoom(tab, region, o = {}) {
+    needTab(tab); touch(tab);
+    if (!Array.isArray(region) || region.length !== 4) throw new Error("region is [x0, y0, x1, y1] in viewport pixels");
+    const args = { action: "zoom", tabId: tab, region: region.map(Number) };
+    if (o.scale) args.scale = Math.max(0.1, Math.min(Number(o.scale), 1));
+    const r = await ok("computer", args, 60_000);
+    return { tabId: tab, ...(await saveImage(r, "zoom")) };
+  }
+  async function attach(tab, reload) {
+    if (SEEN.has(tab)) return;
+    SEEN.add(tab);
+    await call("read_console_messages", { tabId: tab, pattern: ".", limit: 1 }, 90_000);
+    await call("read_network_requests", { tabId: tab, limit: 1 }, 90_000);
+    if (reload) {
+      const t = (await groupTabs(false)).tabs.find((x) => x.tabId === tab);
+      if (t?.url && /^https?:/.test(t.url)) await ok("navigate", { url: t.url, tabId: tab }, 60_000);
+    }
+  }
+  const note = "Console and network capture start when first requested for a tab; pass reload: true on a tab this kit opened to load the page again so its load is captured.";
+  async function consoleMessages(tab, o = {}) {
+    needTab(tab); touch(tab);
+    const first = !SEEN.has(tab);
+    if (o.reload) { if (!owned.has(tab) && !canAct) notInThisAsk(`reloading tab ${tab}, which this kit did not open`); await attach(tab, true); } else await attach(tab, false);
+    const args = { tabId: tab, pattern: o.pattern || ".", limit: Math.min(Number(o.limit) || 50, 500) };
+    if (o.onlyErrors) args.onlyErrors = true;
+    const r = await ok("read_console_messages", args, 60_000);
+    return { tabId: tab, messages: mask(clip(r.text, 12_000)), ...(first && !o.reload ? { note } : {}) };
+  }
+  async function network(tab, o = {}) {
+    needTab(tab); touch(tab);
+    const first = !SEEN.has(tab);
+    if (o.reload) { if (!owned.has(tab) && !canAct) notInThisAsk(`reloading tab ${tab}, which this kit did not open`); await attach(tab, true); } else await attach(tab, false);
+    const args = { tabId: tab, limit: Math.min(Number(o.limit) || 50, 500) };
+    if (o.urlPattern) args.urlPattern = String(o.urlPattern);
+    const r = await ok("read_network_requests", args, 60_000);
+    return { tabId: tab, requests: mask(clip(r.text, 12_000)), ...(first && !o.reload ? { note } : {}) };
+  }
+  async function close(tab) {
+    needTab(tab);
+    if (!owned.has(tab)) deny(`tab ${tab} was not opened by this kit; closing it needs closeOther with act`);
+    disown(tab); SEEN.delete(tab);
+    const r = await call("tabs_close_mcp", { tabId: tab });
+    return { tabId: tab, closed: !r.isError, said: clip(r.text, 200) };
+  }
+  async function closeAll() {
+    const ids = [...owned], out = [];
+    for (const id of ids) out.push(await close(id).catch((e) => ({ tabId: id, closed: false, said: e.message })));
+    return { closed: out };
+  }
+  async function stop() { for (const [, t] of idle) clearTimeout(t); idle.clear(); killServer("stopped by the kit"); return { stopped: true }; }
+
+  // Scrolling, hovering and waiting on a page the kit opened are reads; on any other tab they need act.
+  async function pointer(tab, action, o) {
+    needTab(tab); touch(tab);
+    if (!owned.has(tab) && !canAct) notInThisAsk(`${action} on tab ${tab}, which this kit did not open`);
+    const r = await ok("computer", { action, tabId: tab, ...o }, 60_000);
+    return { tabId: tab, did: action, said: clip(r.text, 300) };
+  }
+  const xy = (t) => (t?.ref ? { ref: String(t.ref) } : Array.isArray(t?.coordinate) ? { coordinate: t.coordinate.map(Number) } : t?.x != null ? { coordinate: [Number(t.x), Number(t.y)] } : deny("a target is {ref: \"ref_3\"} or {x, y} in viewport pixels"));
+  const scroll = (tab, o = {}) => pointer(tab, "scroll", { coordinate: o.at ? o.at.map(Number) : [400, 400], scroll_direction: o.direction || "down", scroll_amount: Math.max(1, Math.min(Number(o.amount) || 3, 10)) });
+  const hover = (tab, target) => pointer(tab, "hover", xy(target));
+  const scrollTo = (tab, ref) => pointer(tab, "scroll_to", { ref: String(ref) });
+  const wait = (tab, seconds) => pointer(tab, "wait", { duration: Math.max(0, Math.min(Number(seconds) || 1, 10)) });
+
+  // ---- actions: everything below needs act --------------------------------------------------
+  const needAct = (what) => { if (!canAct) notInThisAsk(what); };
+  async function click(tab, target, o = {}) {
+    needAct(`clicking on tab ${tab}`); needTab(tab); touch(tab);
+    const action = { left: "left_click", right: "right_click", double: "double_click", triple: "triple_click" }[o.button || "left"];
+    if (!action) deny(`button must be left, right, double or triple`);
+    const args = { action, tabId: tab, ...xy(target) };
+    if (o.modifiers) args.modifiers = String(o.modifiers);
+    const r = await ok("computer", args, 60_000);
+    return { tabId: tab, did: action, said: clip(r.text, 300) };
+  }
+  async function drag(tab, from, to) {
+    needAct(`dragging on tab ${tab}`); needTab(tab); touch(tab);
+    const r = await ok("computer", { action: "left_click_drag", tabId: tab, start_coordinate: xy(from).coordinate, coordinate: xy(to).coordinate }, 60_000);
+    return { tabId: tab, did: "left_click_drag", said: clip(r.text, 300) };
+  }
+  async function type(tab, s) {
+    needAct(`typing on tab ${tab}`); needTab(tab); touch(tab);
+    const r = await ok("computer", { action: "type", tabId: tab, text: String(s) }, 60_000);
+    return { tabId: tab, did: "type", said: clip(r.text, 300) };
+  }
+  async function key(tab, keys, o = {}) {
+    needAct(`pressing keys on tab ${tab}`); needTab(tab); touch(tab);
+    const args = { action: "key", tabId: tab, text: String(keys) };
+    if (o.repeat) args.repeat = Math.max(1, Math.min(Number(o.repeat), 100));
+    const r = await ok("computer", args, 60_000);
+    return { tabId: tab, did: "key", said: clip(r.text, 300) };
+  }
+  async function formInput(tab, ref, value) {
+    needAct(`setting a form field on tab ${tab}`); needTab(tab); touch(tab);
+    const r = await ok("form_input", { tabId: tab, ref: String(ref), value }, 60_000);
+    return { tabId: tab, ref, said: clip(r.text, 300) };
+  }
+  async function js(tab, code) {
+    needAct(`running JavaScript in tab ${tab}`); needTab(tab); touch(tab);
+    if (DIALOG.test(String(code))) deny("code that calls alert, confirm or prompt is not run: those dialogs block the page and the browser");
+    const r = await ok("javascript_tool", { action: "javascript_exec", text: String(code), tabId: tab }, 60_000);
+    return { tabId: tab, result: mask(clip(r.text, 12_000)) };
+  }
+  async function upload(tab, ref, paths) {
+    needAct(`uploading files to tab ${tab}`); needTab(tab); touch(tab);
+    const list = (Array.isArray(paths) ? paths : [paths]).map((p) => path.resolve(String(p)));
+    for (const p of list) if (!fs.existsSync(p)) throw new Error(`${p} does not exist`);
+    const r = await ok("file_upload", { tabId: tab, ref: String(ref), paths: list }, 60_000);
+    return { tabId: tab, said: clip(r.text, 300) };
+  }
+  async function uploadImage(tab, imageId, target) {
+    needAct(`uploading an image to tab ${tab}`); needTab(tab); touch(tab);
+    const r = await ok("upload_image", { tabId: tab, imageId: String(imageId), ...xy(target) }, 60_000);
+    return { tabId: tab, said: clip(r.text, 300) };
+  }
+  async function closeOther(tab) {
+    needAct(`closing tab ${tab}, which this kit did not open`); needTab(tab);
+    if (owned.has(tab)) return close(tab);
+    const r = await call("tabs_close_mcp", { tabId: tab });
+    return { tabId: tab, closed: !r.isError, said: clip(r.text, 200) };
+  }
+  const navigateOther = (tab, url) => go(tab, url);
+
+  // ---- Chrome profiles ----------------------------------------------------------------------
+  function run(file, args, ms = 15_000) {
+    return new Promise((resolve) => execFile(file, args, { timeout: ms }, (err, out, errOut) => resolve({ code: err ? (err.code ?? 1) : 0, out: String(out ?? ""), err: String(errOut ?? "") })));
+  }
+  const profileBin = () => settings?.CHROME_PROFILE_BIN || "chrome-profile";
+  // The live mapping of profile to account, as the helper prints it. Read at run time; the kit stores none.
+  async function profiles() {
+    const r = await run(profileBin(), ["list"]);
+    if (r.code !== 0) throw new Error(`chrome-profile list failed: ${clip(r.err || r.out, 300)}`);
+    return { text: r.out.trim() };
+  }
+  // Opens that account's Chrome profile (a window on the person's screen) and says which browsers are connected after.
+  async function openProfile(account, url) {
+    if (!account || /^-/.test(String(account))) deny("name an account (an email address) as listed by profiles()");
+    const args = [String(account)];
+    if (url) args.push(checkUrl(url));
+    const r = await run(profileBin(), args, 20_000);
+    if (r.code !== 0) throw new Error(`chrome-profile ${account} failed: ${clip(r.err || r.out, 300)}`);
+    await new Promise((res) => setTimeout(res, 3000));
+    return { opened: true, said: clip(r.out.trim(), 300), connected: (await browsers()).browsers };
+  }
+
+  return {
+    info: () => ({ claudeBin: settings?.CLAUDE_BIN, chromeProfile: profileBin(), selected, ownedTabs: [...owned], shotsFolder: shotsDir(), act: canAct }),
+    use, browsers, tabs, open, go, text, tree, find, screenshot, zoom,
+    console: consoleMessages, network, scroll, hover, scrollTo, wait, close, closeAll, stop,
+    profiles, openProfile, isLocal: (u) => { try { return /^(localhost|127(\.\d+){3}|\[?::1\]?)$/.test(new URL(u).hostname); } catch { return false; } },
+    click, drag, type, key, formInput, js, upload, uploadImage, closeOther, navigateOther,
+  };
+}

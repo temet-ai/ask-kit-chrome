@@ -1,0 +1,151 @@
+// Offline tests against a fake `claude --claude-in-chrome-mcp` server (test/fake-claude.mjs). No browser, no network.
+// Run: node --test test/
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { after, before, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { checkUrl, make, mask } from "../chrome.mjs";
+
+const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), "fake-claude.mjs");
+let state, log;
+const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
+const names = () => calls().map((c) => c.name);
+const kit = (act = false, extra = {}) => make({ settings: { CLAUDE_BIN: FAKE, CHROME_PROFILE_BIN: "/bin/false", ...extra }, act });
+
+before(() => {
+  state = fs.mkdtempSync(path.join(os.tmpdir(), "ask-kit-chrome-test-"));
+  log = path.join(state, "calls.jsonl");
+  process.env.ASK_KIT_STATE = state;
+  process.env.FAKE_LOG = log;
+  process.env.FAKE_STATE = path.join(state, "chrome-group.json");
+});
+after(() => fs.rmSync(state, { recursive: true, force: true }));
+
+test("it selects the local browser itself, before any action", async () => {
+  const k = kit();
+  const r = await k.browsers();
+  assert.equal(r.selected.name, "Browser 1");
+  assert.deepEqual(r.browsers.map((b) => [b.name, b.selected]), [["Browser 1", true], ["Browser 2", false]]);
+  assert.ok(names().includes("select_browser"));
+  await k.stop();
+});
+
+test("a question naming the Mac gets the macOS browser", async () => {
+  const k = kit();
+  const r = await k.use("mac");
+  assert.equal(r.selected.osPlatform, "macOS");
+  await k.stop();
+});
+
+test("a name that matches nothing says what is connected", async () => {
+  const k = kit();
+  await assert.rejects(k.use("windows"), /no connected browser matches "windows".*Browser 1/);
+  await k.stop();
+});
+
+test("open creates a group, reuses its empty tab, reads the page and masks tokens in URLs", async () => {
+  const k = kit();
+  const r = await k.open("https://example.com");
+  assert.equal(r.title, "Example Domain");
+  assert.match(r.text, /documentation examples/);
+  assert.equal(r.finalUrl, "https://example.com/");
+  assert.equal(names().filter((n) => n === "tabs_create_mcp").length, 0, "the group's own empty tab is reused");
+  const t = await k.tabs();
+  assert.equal(t.tabs.length, 1);
+  assert.equal(t.tabs[0].kitTab, true);
+  const s = await k.open("https://secret.invalid/?token=abc123&x=1");
+  assert.ok(!JSON.stringify(s).includes("abc123"), JSON.stringify(s));
+  assert.match(s.finalUrl, /token=\*\*\*/);
+  const closed = await k.closeAll();
+  assert.equal(closed.closed.every((c) => c.closed), true);
+  assert.equal((await k.tabs()).tabs.length, 0);
+  await k.stop();
+});
+
+test("only http and https URLs without credentials are opened", () => {
+  for (const bad of ["chrome://settings", "file:///etc/passwd", "javascript:alert(1)", "https://u:p@example.com/", "http://169.254.169.254/latest"]) assert.throws(() => checkUrl(bad), /not allowed/, bad);
+  assert.equal(checkUrl("example.com"), "https://example.com/");
+  assert.equal(mask("https://x/?code=1&a=b"), "https://x/?code=***&a=b");
+});
+
+test("it never closes or navigates a tab it did not open", async () => {
+  const a = kit();
+  await a.open("https://example.com");
+  const other = kit();                       // a second REPL: sees the group, owns nothing
+  const [t] = (await other.tabs()).tabs;
+  assert.equal(t.kitTab, false);
+  await assert.rejects(other.close(t.tabId), /was not opened by this kit/);
+  await assert.rejects(other.go(t.tabId, "https://example.com/"), /not in this ask/);
+  await assert.rejects(other.closeOther(t.tabId), /not in this ask/);
+  await assert.rejects(other.scroll(t.tabId), /not in this ask/);
+  await a.closeAll();
+  await a.stop(); await other.stop();
+});
+
+test("acting functions need act and run with it", async () => {
+  const k = kit(false);
+  const { tabId } = await k.open("https://example.com");
+  for (const f of [() => k.click(tabId, { x: 1, y: 2 }), () => k.type(tabId, "x"), () => k.key(tabId, "Enter"), () => k.formInput(tabId, "ref_1", "v"), () => k.js(tabId, "1"), () => k.upload(tabId, "ref_1", ["/etc/hostname"]), () => k.uploadImage(tabId, "ss_1", { x: 1, y: 1 })])
+    await assert.rejects(f(), /not in this ask/);
+  assert.ok(!names().some((n) => ["form_input", "javascript_tool", "file_upload", "upload_image"].includes(n)));
+  await k.closeAll(); await k.stop();
+
+  const a = kit(true);
+  const t = (await a.open("https://example.com")).tabId;
+  assert.match((await a.click(t, { ref: "ref_2" })).did, /left_click/);
+  assert.equal((await a.js(t, "document.title")).result, "ran: document.title");
+  assert.match((await a.formInput(t, "ref_1", "v")).said, /ok/);
+  await assert.rejects(a.js(t, "alert('x')"), /alert, confirm or prompt/);
+  await assert.rejects(a.js(t, "if (window.confirm ('sure')) 1"), /alert, confirm or prompt/);
+  assert.equal((await a.js(t, "document.title.indexOf('alerting')")).result.startsWith("ran"), true);
+  await a.closeAll(); await a.stop();
+});
+
+test("a screenshot is saved to a file and only the path comes back", async () => {
+  const k = kit();
+  const { tabId } = await k.open("https://example.com");
+  const s = await k.screenshot(tabId, { scale: 0.5 });
+  assert.ok(s.path.startsWith(path.join(state, "chrome-shots")));
+  assert.equal(fs.readFileSync(s.path, "utf8"), "PNGDATA");
+  assert.ok(!JSON.stringify(s).includes("UE5HREFUQQ"));
+  await k.closeAll(); await k.stop();
+});
+
+test("console and network attach on first use, and reload only a kit tab", async () => {
+  const k = kit();
+  const { tabId } = await k.open("https://example.com");
+  const c = await k.console(tabId, { pattern: "error", onlyErrors: true });
+  assert.match(c.messages, /No console messages/);
+  assert.match(c.note, /pass reload: true/);
+  const before = names().filter((n) => n === "navigate").length;
+  const n = await k.network(tabId, { urlPattern: "example", reload: true });
+  assert.match(n.requests, /statusCode: 200/);
+  assert.equal(names().filter((x) => x === "navigate").length, before, "already attached, so no second reload");
+  const other = kit();
+  const [t] = (await other.tabs()).tabs;
+  await assert.rejects(other.console(t.tabId, { reload: true }), /not in this ask/);
+  await k.closeAll(); await k.stop(); await other.stop();
+});
+
+test("a server that stops answering is stopped and the next call starts a new one", async () => {
+  const k = kit(true);
+  const { tabId } = await k.open("https://example.com");
+  const hung = assert.rejects(k.type(tabId, "HANG"), /stopped/);
+  await new Promise((r) => setTimeout(r, 200));
+  await k.stop();
+  await hung;
+  assert.ok(Array.isArray((await k.tabs()).tabs));
+  await k.closeAll(); await k.stop();
+});
+
+test("a missing claude binary is a plain error", async () => {
+  await assert.rejects(make({ settings: {}, act: false }).tabs(), /CLAUDE_BIN is not set/);
+  await assert.rejects(make({ settings: { CLAUDE_BIN: "/nonexistent/claude" }, act: false }).tabs(), /stopped|failed|ENOENT/);
+});
+
+test("profiles() reports a helper failure", async () => {
+  await assert.rejects(kit().profiles(), /chrome-profile list failed/);
+  await assert.rejects(kit().openProfile("--evil"), /name an account/);
+});

@@ -1,0 +1,11 @@
+{
+  "about": "The kinds of question agents answer by hand with the Claude in Chrome tools: read a page in the person's own Chrome, list the tabs, take a screenshot, find which profile belongs to which account. Each is read-only and has an answer that is fixed on a machine with the extension connected: https://example.com (title Example Domain) and the profile helper's live mapping.",
+  "questions": [
+    { "id": "page-title", "q": "Open https://example.com in my Chrome and tell me its title and its main heading.", "expect": ["Example Domain"] },
+    { "id": "page-text", "q": "Open https://example.com in my Chrome and quote the sentence that says what the domain is for.", "expect": ["documentation examples"] },
+    { "id": "tabs", "q": "Which Chrome browsers are connected, which one did you pick, and which tabs are open in the Claude tab group?", "expect": ["Browser", "(Linux|macOS)"] },
+    { "id": "screenshot", "q": "Take a screenshot of https://example.com in my Chrome and give me the file path.", "expect": ["chrome-shots"] },
+    { "id": "profiles", "q": "Which Chrome profiles do I have, and which account does each one use?", "expect": ["Profile \\d"] },
+    { "id": "link", "q": "On https://example.com in my Chrome, which link is there and where does it go?", "expect": ["iana"] }
+  ]
+}

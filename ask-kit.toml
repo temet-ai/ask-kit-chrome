@@ -1,0 +1,47 @@
+id = "temet.chrome"
+name = "chrome"
+version = "0.1.0"
+min_ask_kit = "0.2.0"
+requires = ["node"]
+says = "what a page shows in the person's own, signed-in Chrome (their accounts, cookies and open tabs): the title, headings and text of a page that needs a login, the accessibility tree and the elements on it, a screenshot saved to a file, the console messages and network requests of a page, which tabs are open in the Claude tab group, which Chrome profile belongs to which account, and on the Mac or the Linux browser; and, when asked to act, clicks, typing, key presses, form fields, JavaScript, file uploads and closing or navigating tabs"
+keywords = ["my chrome", "my browser", "logged.?in", "signed.?in", "sign.?in", "my account", "open tabs?", "chrome profile", "on the mac", "claude in chrome", "dashboard", "my tabs?", "already open"]
+patterns = ['\bmy (own )?(chrome|browser)\b', '\b(logged|signed)[ -]?in\b.*\b(page|site|dashboard|account|console)\b', '\b(open|which|what) tabs\b', '\bchrome profile\b', '\bon the mac\b.*\b(chrome|browser|page|tab)\b']
+route_hint = "a page that needs the person's own signed-in Chrome (their accounts, cookies, a logged-in dashboard, a console, a document in Drive, an internal tool, what is open in their tabs, a Chrome profile for an account, the Chrome on their Mac) is chrome; it opens a new tab in their real browser, reads it, and closes only the tabs it opened; a public or local page checked in a fresh headless browser with no logins (does it render, console errors, phone width, contrast, colour blindness) is browser; a Storybook story is storybook; the page's source code is code; what a past session did is sessions"
+cite = "the tab's URL and title, a ref or selector from the page tree, and a screenshot path"
+instructions = "instructions.md"
+acts = [
+  "chrome.click",
+  "chrome.drag",
+  "chrome.type",
+  "chrome.key",
+  "chrome.formInput",
+  "chrome.js",
+  "chrome.upload",
+  "chrome.uploadImage",
+  "chrome.closeOther",
+  "chrome.navigateOther",
+]
+
+[[settings]]
+key = "CLAUDE_BIN"
+about = "the claude executable; it ships the stdio MCP server (`claude --claude-in-chrome-mcp`) that talks to the Claude in Chrome extension"
+detect = ["node", "-e", "const fs=require('fs'),p=require('path'),h=require('os').homedir();const c=[];const mise=process.env.MISE_DATA_DIR||p.join(h,'.local/share/mise');c.push(p.join(mise,'installs/claude/latest/claude'));for(const d of (process.env.PATH||'').split(p.delimiter))c.push(p.join(d,'claude'));c.push(p.join(h,'.local/bin/claude'),p.join(h,'.claude/local/claude'),'/usr/local/bin/claude','/usr/bin/claude');const f=c.find(x=>{try{return fs.statSync(x).isFile()&&(fs.accessSync(x,fs.constants.X_OK),true)}catch{return false}});if(f)console.log(fs.realpathSync(f))"]
+required = true
+
+[[settings]]
+key = "CHROME_PROFILE_BIN"
+about = "an optional helper that prints and opens Chrome profiles: `chrome-profile list` prints profile and account, `chrome-profile <email> [url]` opens that account's profile"
+detect = ["node", "-e", "const fs=require('fs'),p=require('path');for(const d of (process.env.PATH||'').split(p.delimiter)){const x=p.join(d,'chrome-profile');try{fs.accessSync(x,fs.constants.X_OK);console.log(x);break}catch{}}"]
+default = "chrome-profile"
+
+[[sources]]
+kind = "module"
+name = "chrome"
+module = "chrome.mjs"
+api = "api.d.ts"
+
+[[roles]]
+name = "signed-in-reader"
+when = "a question about what a signed-in page, an open tab or an account's page shows"
+patterns = ["\\b(logged|signed)[ -]?in\\b", "\\bmy (own )?(chrome|browser|tabs?)\\b", "\\bchrome profile\\b"]
+instructions = "roles/signed-in-reader.md"
