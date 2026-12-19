@@ -342,7 +342,10 @@ export function make({ settings, act }) {
   }
   async function text(tab, o = {}) {
     needTab(tab); touch(tab);
-    const r = await ok("get_page_text", { tabId: tab, max_chars: Math.min(Number(o.limit) || 6000, 50_000) }, 60_000);
+    const r = await call("get_page_text", { tabId: tab, max_chars: Math.min(Number(o.limit) || 6000, 50_000) }, 60_000);
+    // a canvas or image-only page has no text: that is an answer, not a failure that loses the rest of the cell
+    if (r.isError && /no text content found/i.test(r.text)) return { tabId: tab, text: "", note: clip(r.text, 300) };
+    if (r.isError) throw new Error(`get_page_text: ${mask(clip(r.text, 600))}`);
     return { tabId: tab, text: mask(r.text) };
   }
   async function tree(tab, o = {}) {
@@ -355,7 +358,10 @@ export function make({ settings, act }) {
   }
   async function find(tab, query) {
     needTab(tab); touch(tab);
-    const r = await ok("find", { tabId: tab, query: String(query) }, 60_000);
+    const r = await call("find", { tabId: tab, query: String(query) }, 60_000);
+    // nothing matching is an answer: return it empty instead of throwing away the rest of the cell
+    if (r.isError && /no matching elements/i.test(r.text)) return { tabId: tab, query, result: "", note: clip(r.text, 300) };
+    if (r.isError) throw new Error(`find: ${mask(clip(r.text, 600))}`);
     return { tabId: tab, query, result: mask(r.text) };
   }
   async function saveImage(r, tag) {
@@ -513,10 +519,21 @@ export function make({ settings, act }) {
     if (!account || /^-/.test(String(account))) deny("name an account (an email address) as listed by profiles()");
     const args = [String(account)];
     if (url) args.push(checkUrl(url));
+    const ids = (l) => new Set(l.map((b) => b.deviceId));
+    const before = ids(await browsers().then((x) => x.browsers, () => []));
     const r = await run(profileBin(), args, 20_000);
     if (r.code !== 0) throw new Error(`chrome-profile ${account} failed: ${clip(r.err || r.out, 300)}`);
-    await new Promise((res) => setTimeout(res, 3000));
-    return { opened: true, said: clip(r.out.trim(), 300), connected: (await browsers()).browsers };
+    // the profile's extension takes a few seconds to connect: wait for a new browser here, the REPL has no timers
+    const waitMs = Number(settings?.LOCAL_WAIT_MS) || 20_000, until = Date.now() + waitMs;
+    let connected = [], added;
+    do {
+      await new Promise((res) => setTimeout(res, 1000));
+      connected = await browsers().then((x) => x.browsers, () => connected);
+      added = connected.find((b) => !before.has(b.deviceId));
+    } while (!added && Date.now() < until);
+    const out = { opened: true, said: clip(r.out.trim(), 300), connected, newBrowser: added ?? null };
+    if (!added) out.note = `no new browser connected within ${Math.round(waitMs / 1000)} s: the profile was already connected, or its Claude in Chrome extension is signed in to another Claude account (the person must switch it)`;
+    return out;
   }
 
   return {

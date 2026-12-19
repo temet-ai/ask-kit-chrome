@@ -31,11 +31,13 @@ declare const chrome: {
   // Load another URL in a tab the kit opened (any other tab needs act).
   go(tab: number, url: string): Promise<{ tabId: number; finalUrl: string }>;
   // Visible text of the page (default 6000 characters, at most 50000).
-  text(tab: number, o?: { limit?: number }): Promise<{ tabId: number; text: string }>;
+  // A page with no text (canvas or images only) gives text "" and a note, not an error.
+  text(tab: number, o?: { limit?: number }): Promise<{ tabId: number; text: string; note?: string }>;
   // The accessibility tree: lines like `link "Learn more" [ref_1] href="..."`. filter "interactive" (default) or "all"; ref narrows to one element and its children.
   tree(tab: number, o?: { filter?: "interactive" | "all"; depth?: number; ref?: string; limit?: number }): Promise<{ tabId: number; tree: string }>;
   // Elements by plain words ("search box", "the Save button"): up to 20, each with a ref.
-  find(tab: number, query: string): Promise<{ tabId: number; query: string; result: string }>;
+  // No match gives result "" and a note, not an error.
+  find(tab: number, query: string): Promise<{ tabId: number; query: string; result: string; note?: string }>;
   // A screenshot saved as a file under the state folder (chrome-shots/); returns the path, never the image. scale 0.1 to 1.
   screenshot(tab: number, o?: { scale?: number }): Promise<{ tabId: number; path: string; info?: string; note: string }>;
   // A region [x0, y0, x1, y1] of the viewport, saved as a file.
@@ -56,8 +58,9 @@ declare const chrome: {
   stop(): Promise<{ stopped: boolean }>;
   // The live mapping of Chrome profile to account, as `chrome-profile list` prints it. No account is stored in the kit.
   profiles(): Promise<{ text: string }>;
-  // Open an account's Chrome profile (a window on the person's screen), then list the connected browsers. Use the email from profiles().
-  openProfile(account: string, url?: string): Promise<{ opened: boolean; said: string; connected: object[] }>;
+  // Open an account's Chrome profile (a window on the person's screen) and wait up to 20 s for a new browser to connect.
+  // Use the email from profiles(). newBrowser is the one that connected (pass its name to use()), or null with a note.
+  openProfile(account: string, url?: string): Promise<{ opened: boolean; said: string; connected: object[]; newBrowser: object | null; note?: string }>;
   isLocal(url: string): boolean;
 
   // ---- acting: each needs act (ask with act: true) -----------------------------------------

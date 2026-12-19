@@ -10,9 +10,13 @@ const ALL = [
   { deviceId: "dev-mac", name: "Browser 2", osPlatform: "macOS", connectedAt: 2, isLocal: false },
 ];
 // FAKE_LOCAL_FILE: the Linux browser is connected only while that file exists
-const browsers = () => ALL.filter((b) => !(b.isLocal && process.env.FAKE_LOCAL_FILE && !fs.existsSync(process.env.FAKE_LOCAL_FILE)));
+// FAKE_EXTRA_FILE: a third browser (another local profile) is connected only while that file exists
+const EXTRA = { deviceId: "dev-linux-2", name: "Browser 3", osPlatform: "Linux", connectedAt: 3, isLocal: true };
+const browsers = () => [...ALL, ...(process.env.FAKE_EXTRA_FILE && fs.existsSync(process.env.FAKE_EXTRA_FILE) ? [EXTRA] : [])]
+  .filter((b) => b === EXTRA || !(b.isLocal && process.env.FAKE_LOCAL_FILE && !fs.existsSync(process.env.FAKE_LOCAL_FILE)));
 const PAGES = {
   "https://example.com/": { title: "Example Domain", text: "Example Domain\nThis domain is for use in documentation examples.\nLearn more" },
+  "https://canvas.example.com/": { title: "Canvas", text: "" },
   "https://secret.invalid/?token=abc123&x=1": { title: "Secret", text: "tokenised" },
 };
 // the tab group lives in Chrome, not in the server: share it between server processes through a file
@@ -48,9 +52,9 @@ function tool(name, a) {
   const t = tabs.get(a.tabId);
   switch (name) {
     case "navigate": { if (!/^https?:/.test(a.url)) return { err: [text(`Failed to navigate: Invalid URL: ${a.url}`)] }; const u = new URL(a.url).href; const p = PAGES[u] ?? { title: u, text: "" }; t.url = u; t.title = p.title; t.text = p.text; t.logs = []; return [text(`Navigated to ${u}`), ctx(a.tabId), text(NAG)]; }
-    case "get_page_text": return [text(`Title: ${t.title}\nURL: ${t.url}\nSource element: <body>\n---\n${t.text ?? ""}`), ctx(a.tabId)];
+    case "get_page_text": if (t.title === "Canvas") return { err: [text("No text content found. Page may contain only images, videos, or canvas-based content.")] }; return [text(`Title: ${t.title}\nURL: ${t.url}\nSource element: <body>\n---\n${t.text ?? ""}`), ctx(a.tabId)];
     case "read_page": return [text(`heading "${t.title}" [ref_1]\nlink "Learn more" [ref_2] href="https://iana.org/x?key=zzz"\n\nViewport: 100x100`), ctx(a.tabId)];
-    case "find": return [text(`1 element shares words with the query:\nref_2 link "Learn more"`), ctx(a.tabId)];
+    case "find": if (/nothing/.test(a.query)) return { err: [text("No matching elements found. Try words that appear on the page, or use read_page to list its elements.")] }; return [text(`1 element shares words with the query:\nref_2 link "Learn more"`), ctx(a.tabId)];
     case "read_console_messages": { t.attached = true; return [text("No console messages found for this tab."), ctx(a.tabId)]; }
     case "read_network_requests": { t.attached = true; return [text(`Found 1 network request:\n\n1. url: ${t.url}\n   method: GET\n   statusCode: 200`), ctx(a.tabId)]; }
     case "computer":

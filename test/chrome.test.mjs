@@ -226,3 +226,35 @@ test("no local Chrome: the helper is run, the local browser is awaited and selec
     await mac.stop();
   } finally { delete process.env.FAKE_LOCAL_FILE; }
 });
+
+// A Miro board is a canvas: get_page_text and find report "nothing" as an error, which threw away the rest of the cell.
+test("a page with no text and a find with no match come back empty, not as errors", async () => {
+  const k = kit();
+  const o = await k.open("https://canvas.example.com/", { text: false });
+  const t = await k.text(o.tabId);
+  assert.equal(t.text, ""); assert.match(t.note, /No text content/);
+  const f = await k.find(o.tabId, "nothing like this");
+  assert.equal(f.result, ""); assert.match(f.note, /No matching elements/);
+  assert.match((await k.find(o.tabId, "the link")).result, /ref_2/);
+  await k.closeAll(); await k.stop();
+});
+
+// A session wrote its own setTimeout loop to wait for a newly opened profile to connect; the REPL has no timers.
+test("openProfile waits for the profile's browser to connect and names it", async () => {
+  const flag = path.join(state, "extra-up");
+  const helper = path.join(state, "fake-open-profile.sh");
+  fs.writeFileSync(helper, `#!/bin/sh\n(sleep 1; touch "${flag}") &\n`, { mode: 0o755 });
+  fs.rmSync(flag, { force: true });
+  process.env.FAKE_EXTRA_FILE = flag;
+  try {
+    const k = kit(false, { CHROME_PROFILE_BIN: helper, LOCAL_WAIT_MS: 5000 });
+    const r = await k.openProfile("rincewind@example.com");
+    assert.equal(r.newBrowser?.name, "Browser 3");
+    await k.stop();
+
+    const again = kit(false, { CHROME_PROFILE_BIN: "/bin/true", LOCAL_WAIT_MS: 1500 });
+    const r2 = await again.openProfile("rincewind@example.com");
+    assert.equal(r2.newBrowser, null); assert.match(r2.note, /no new browser connected within 2 s/);
+    await again.stop();
+  } finally { delete process.env.FAKE_EXTRA_FILE; }
+});

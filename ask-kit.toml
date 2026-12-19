@@ -1,6 +1,6 @@
 id = "temet.chrome"
 name = "chrome"
-version = "0.1.0"
+version = "0.1.1"
 min_ask_kit = "0.2.0"
 requires = ["node"]
 says = "what a page shows in the person's own, signed-in Chrome (their accounts, cookies and open tabs): the title, headings and text of a page that needs a login, the accessibility tree and the elements on it, a screenshot saved to a file, the console messages and network requests of a page, which tabs are open in the Claude tab group, which Chrome profile belongs to which account, and on the Mac or the Linux browser; and, when asked to act, clicks, typing, key presses, form fields, JavaScript, file uploads and closing or navigating tabs"

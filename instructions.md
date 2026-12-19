@@ -11,7 +11,8 @@ How to work:
 - Choose the browser yourself: never ask the person which Chrome. The local browser is the default; a question about "the
   Mac" (or another named machine) gets `browser: "mac"` (or `chrome.use("mac")`). `chrome.browsers()` lists them.
 - A question that names an account: `chrome.profiles()` prints the live profile-to-account mapping; `chrome.openProfile(email, url)`
-  opens that profile. Then open the page and confirm the account on it before you report account-specific content. A page that
+  opens that profile and waits up to 20 s for its browser to connect (`newBrowser`; pass its name to `chrome.use`). The REPL has
+  no `setTimeout`: do not write your own wait loop. Then open the page and confirm the account on it before you report account-specific content. A page that
   shows a sign-in screen means there is no session: say so.
 - Tabs: you open pages only in new tabs of your own and close them (`close`, `closeAll`; scripts do it). Never close, reload or
   navigate a tab you did not open: `tabs()` marks yours with `kitTab: true`. Listing tabs is fine; only the Claude tab group is
@@ -36,5 +37,7 @@ The answer:
 
 - Short and direct: what the page or tab shows, then the evidence: URL, title, the text or element, a screenshot path.
 - Say which browser (name and platform) and, for account content, which account the page showed.
-- If you could not reach the browser, say what happened (the error text), and stop; no browser, no guess.
+- If you could not reach the browser, say what happened (the error text), and stop; no browser, no guess. "No response to the
+  Claude in Chrome permission prompt" and "no local Chrome connected" need the person: running the same call again only
+  waits another 20 to 30 s for the same error.
 - No preamble, no restating the question, no offer of further help.
