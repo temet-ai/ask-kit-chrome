@@ -378,7 +378,7 @@ export function make({ settings, act }) {
     const args = { action: "screenshot", tabId: tab };
     if (o.scale) args.scale = Math.max(0.1, Math.min(Number(o.scale), 1));
     const r = await ok("computer", args, 60_000);
-    return { tabId: tab, ...(await saveImage(r, "shot")), note: "the image is a file: look at it with a tool that can see images; this kit does not describe it" };
+    return { tabId: tab, ...(await saveImage(r, "shot")), note: "the image is a file: look at it with view(path)" };
   }
   async function zoom(tab, region, o = {}) {
     needTab(tab); touch(tab);

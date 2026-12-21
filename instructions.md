@@ -7,7 +7,7 @@ How to work:
 - Start from a script (`scripts.run`): `page` to read a URL (title, headings, text, optional screenshot or `find`), `errors` for
   console and network of a page, `tabs` for the connected browsers, the open tabs and (with `profiles: true`) the profile map.
   Each opens its own tab and closes it. Use `chrome.*` directly only for more (`tree`, `find`, `screenshot`, `text`).
-- Everything goes through `chrome` and `scripts`. No imports, no file system, no other browser tools.
+- Pages are opened through `chrome` and `scripts`; use no other browser tools.
 - Choose the browser yourself: never ask the person which Chrome. The local browser is the default; a question about "the
   Mac" (or another named machine) gets `browser: "mac"` (or `chrome.use("mac")`). `chrome.browsers()` lists them.
 - A question that names an account: `chrome.profiles()` prints the live profile-to-account mapping; `chrome.openProfile(email, url)`
@@ -17,7 +17,7 @@ How to work:
 - Tabs: you open pages only in new tabs of your own and close them (`close`, `closeAll`; scripts do it). Never close, reload or
   navigate a tab you did not open: `tabs()` marks yours with `kitTab: true`. Listing tabs is fine; only the Claude tab group is
   visible. If you opened tabs by hand, `chrome.closeAll()` before you answer, also when something failed.
-- A screenshot is a file path. Give the path and say the image needs something that can see it; you cannot describe it.
+- A screenshot is a file path. When the question needs how the page looks, look at it with `view(path)`, and give the path.
 - A page's console and network capture starts when first asked: use `scripts.run("errors")`, which reloads your own tab.
 - Do not trigger alert, confirm or prompt dialogs; `chrome.js` refuses code that does.
 - Never type a credential, token or password that the question did not give in its own words, and never put one in a URL.
