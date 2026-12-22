@@ -12,7 +12,7 @@ const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), "fake-claud
 let state, log;
 const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
 const names = () => calls().map((c) => c.name);
-const kit = (act = false, extra = {}) => make({ settings: { CLAUDE_BIN: FAKE, CHROME_PROFILE_BIN: "/bin/false", ...extra }, act });
+const kit = (act = false, extra = {}) => make({ settings: { CLAUDE_BIN: FAKE, CHROME_PROFILE_BIN: "false", ...extra }, act });
 
 before(() => {
   state = fs.mkdtempSync(path.join(os.tmpdir(), "ask-kit-chrome-test-"));
@@ -217,11 +217,11 @@ test("no local Chrome: the helper is run, the local browser is awaited and selec
     await k.stop();
 
     fs.rmSync(flag, { force: true });
-    const never = kit(false, { CHROME_PROFILE_BIN: "/bin/true", LOCAL_WAIT_MS: 1500 });
+    const never = kit(false, { CHROME_PROFILE_BIN: "true", LOCAL_WAIT_MS: 1500 });
     await assert.rejects(never.tabs(), /no local Chrome connected.*Browser 2 \(macOS\).*Nothing was done on another machine/);
     assert.ok(!names().slice(-3).includes("tabs_context_mcp"), "nothing ran on the Mac");
 
-    const mac = kit(false, { CHROME_PROFILE_BIN: "/bin/false" });
+    const mac = kit(false, { CHROME_PROFILE_BIN: "false" });
     assert.equal((await mac.use("mac")).selected.osPlatform, "macOS");
     await mac.stop();
   } finally { delete process.env.FAKE_LOCAL_FILE; }
@@ -252,7 +252,7 @@ test("openProfile waits for the profile's browser to connect and names it", asyn
     assert.equal(r.newBrowser?.name, "Browser 3");
     await k.stop();
 
-    const again = kit(false, { CHROME_PROFILE_BIN: "/bin/true", LOCAL_WAIT_MS: 1500 });
+    const again = kit(false, { CHROME_PROFILE_BIN: "true", LOCAL_WAIT_MS: 1500 });
     const r2 = await again.openProfile("rincewind@example.com");
     assert.equal(r2.newBrowser, null); assert.match(r2.note, /no new browser connected within 2 s/);
     await again.stop();
