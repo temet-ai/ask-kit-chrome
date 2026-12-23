@@ -1,6 +1,6 @@
 export const meta = {
   purpose:
-    "Open a URL in a new tab of the person's own, signed-in Chrome, read it (title, final URL, headings, text), optionally save a screenshot, and close the tab. The first thing to run for 'what does this logged-in page show'.",
+    "For a page that needs the person's sign-in; a public page goes to `await ask.kit(\"browser\", question)` instead, also when the question says \"in Chrome\". Open a URL in a new tab of the person's own Chrome, read it (title, final URL, headings, text), optionally save a screenshot, and close the tab. The first thing to run for 'what does this logged-in page show'.",
   params: {
     url: "the page (https://...)",
     browser: 'which Chrome: omit for the one on this machine; "mac" for the Mac',

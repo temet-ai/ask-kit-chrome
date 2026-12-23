@@ -1,6 +1,7 @@
 // Offline tests against a fake `claude --claude-in-chrome-mcp` server (test/fake-claude.mjs). No browser, no network.
 // Run: node --test test/
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -204,7 +205,7 @@ test("two asks at once: each owns its own tab and one's closeAll leaves the othe
   await b.closeAll(); await a.stop(); await b.stop();
 });
 
-test("no local Chrome: the helper is run, the local browser is awaited and selected, never the Mac", async () => {
+test("no local Chrome: looking opens none; for a page the helper is run, the local browser is awaited and selected, never the Mac", async () => {
   const flag = path.join(state, "local-up");
   const helper = path.join(state, "fake-chrome-profile.sh");
   fs.writeFileSync(helper, `#!/bin/sh\ntouch "${flag}"\n`, { mode: 0o755 });
@@ -212,13 +213,17 @@ test("no local Chrome: the helper is run, the local browser is awaited and selec
   process.env.FAKE_LOCAL_FILE = flag;
   try {
     const k = kit(false, { CHROME_PROFILE_BIN: helper });
+    assert.equal((await k.browsers()).selected, null);
+    assert.deepEqual((await k.tabs()).tabs, []);
+    assert.ok(!fs.existsSync(flag), "looking opens no Chrome");
+    await k.open("https://example.com");
     assert.equal((await k.browsers()).selected.osPlatform, "Linux");
     assert.ok(fs.existsSync(flag));
-    await k.stop();
+    await k.closeAll(); await k.stop();
 
     fs.rmSync(flag, { force: true });
     const never = kit(false, { CHROME_PROFILE_BIN: "true", LOCAL_WAIT_MS: 1500 });
-    await assert.rejects(never.tabs(), /no local Chrome connected.*Browser 2 \(macOS\).*Nothing was done on another machine/);
+    await assert.rejects(never.open("https://example.com"), /no local Chrome connected.*Browser 2 \(macOS\).*Nothing was done on another machine/);
     assert.ok(!names().slice(-3).includes("tabs_context_mcp"), "nothing ran on the Mac");
 
     const mac = kit(false, { CHROME_PROFILE_BIN: "false" });
@@ -338,11 +343,19 @@ test("a profile window the kit had to open is hidden, and closed once the Claude
   process.env.FAKE_LOCAL_FILE = flag;
   try {
     const k = kit(false, { HYPRCTL, CHROME_PROFILE_BIN: helper, LOCAL_WAIT_MS: 5000 });
-    await k.browsers();
+    await k.openProfile("rincewind@example.com");
     assert.deepEqual(desk().windows[1], { address: "0xb1", title: "New Tab - Google Chrome", tags: ["ask-kit-profile*"] });
     await k.open("https://example.com");
     assert.deepEqual(desk().windows.map((w) => w.address), ["0xa1", "0xc1"]);
     await k.closeAll(); assert.deepEqual(desk().windows, [MINE]);
     await k.stop();
   } finally { delete process.env.FAKE_LOCAL_FILE; }
+}));
+
+test("a tab the ask forgot to close goes with its window when the ask ends", linux, () => onDesk([MINE], async (desk) => {
+  const code = `import { make } from ${JSON.stringify(new URL("../chrome.mjs", import.meta.url).href)};
+    const k = make({ settings: { CLAUDE_BIN: ${JSON.stringify(FAKE)}, CHROME_PROFILE_BIN: "false", HYPRCTL: ${JSON.stringify(HYPRCTL)} }, act: false });
+    await k.open("https://example.com"); process.exit(0);`;
+  execFileSync(process.execPath, ["--input-type=module", "-e", code], { env: process.env });
+  assert.deepEqual(desk().windows, [MINE]);
 }));

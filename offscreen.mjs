@@ -97,15 +97,16 @@ export function offscreen({ bin = "hyprctl" }) {
     for (let i = 0; i < 10 && (await hidden()).length; i++) await sleep(150);
     return show();
   }
-  // The same at process exit, where nothing asynchronous runs any more.
-  function releaseSync() {
+  // At process exit, where nothing asynchronous runs any more. Tabs the ask forgot go with their window; one it meant for
+  // the person was shown before. keep: the window holds a page of the person's, so it is shown.
+  function releaseSync({ keep = false } = {}) {
     if (!can) return;
     const sync = (...args) => execFileSync(bin, [...flags, ...args], { timeout: 3000, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
     try {
       const list = pick(JSON.parse(sync("clients", "-j")));
       if (!list.length) return;
       const ws = JSON.parse(sync("activeworkspace", "-j")).name;
-      for (const w of list) if (w.kind === "profile" && /^New Tab/.test(w.title)) sync("dispatch", closeLua(w)); else sync("eval", showLua(w, ws));
+      for (const w of list) if (w.kind === "profile" ? /^New Tab/.test(w.title) : !keep) sync("dispatch", closeLua(w)); else sync("eval", showLua(w, ws));
     } catch { /* the desktop is gone */ }
   }
   return { ready, hideNew, hidden, show, dropLaunched, release, releaseSync };

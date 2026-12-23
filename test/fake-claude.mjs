@@ -24,9 +24,11 @@ const SF = process.env.FAKE_STATE;
 let selected = null, group = null, nextTab = 100;
 let tabs = new Map();
 const load = () => { if (SF && fs.existsSync(SF)) { const j = JSON.parse(fs.readFileSync(SF, "utf8")); group = j.group; nextTab = j.nextTab; tabs = new Map(j.tabs); } };
-const save = () => SF && fs.writeFileSync(SF, JSON.stringify({ group, nextTab, tabs: [...tabs] }));
+// renamed into place: two servers share these files, and a half-written one would crash the other
+const put = (f, o) => { fs.writeFileSync(`${f}.${process.pid}`, JSON.stringify(o)); fs.renameSync(`${f}.${process.pid}`, f); };
+const save = () => SF && put(SF, { group, nextTab, tabs: [...tabs] });
 // FAKE_DESK: the desktop's windows, shared with fake-hyprctl.mjs. The group has its own window, as the extension makes it.
-const desk = (fn) => { const f = process.env.FAKE_DESK; if (f) { const d = JSON.parse(fs.readFileSync(f, "utf8")); fn(d); fs.writeFileSync(f, JSON.stringify(d)); } };
+const desk = (fn) => { const f = process.env.FAKE_DESK; if (f) { const d = JSON.parse(fs.readFileSync(f, "utf8")); fn(d); put(f, d); } };
 const openWindow = () => desk((d) => { d.windows.push({ address: "0xc1", title: "New Tab - Google Chrome", tags: d.armed ? [`ask-kit-${d.armed}*`] : [] }); d.armed = null; });
 const titleWindow = (title) => desk((d) => { const w = d.windows.find((x) => x.address === "0xc1" && !x.link); if (w) w.title = `${title} - Google Chrome`; });
 const closeWindow = () => desk((d) => { d.windows = d.windows.filter((w) => w.address !== "0xc1" || w.link); });

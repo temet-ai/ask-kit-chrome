@@ -40,9 +40,11 @@ Restart your agents so `ask` lists `chrome`.
 
 Safety:
 
+- It opens your Chrome only for a page that needs you signed in. Public pages and dev servers go to the headless `browser` kit,
+  and asking which tabs or browsers are open never starts Chrome. Tabs an ask forgets are closed when it ends.
 - It opens pages in new tabs it creates and closes only those. It never closes, reloads or navigates a tab it did not open
   unless the caller asked for a change. Tabs a dead run left behind are closed by the next run; a live run's are not touched.
-- It selects the browser itself: the local one, or the one the question names ("on the Mac"). It never asks you to pick. If no local Chrome is connected it runs `chrome-profile` to open it and waits up to 20 s; it never falls back to another machine's browser.
+- It selects the browser itself: the local one, or the one the question names ("on the Mac"). It never asks you to pick. If a page must be opened and no local Chrome is connected, it runs `chrome-profile` to open it and waits up to 20 s; it never falls back to another machine's browser.
 - Several asks can run at once: each process owns only the tabs it opened, and creating the tab group is serialised with a lock.
 - The extension always makes a new window for Claude's tabs. On Hyprland (with a Lua config) the kit keeps that window out of
   sight, past the corner of a monitor, and closes it after the ask. It comes on screen only for a page you must act on, or

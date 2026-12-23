@@ -90,7 +90,7 @@ export function make({ settings, act }) {
   const othersWork = () => readTabs().some((e) => e.pid !== process.pid && alive(e.pid));
   process.on("exit", () => {
     if (proc) { try { proc.kill("SIGKILL"); } catch { /* gone */ } }
-    if (!othersWork()) off.releaseSync();
+    if (!othersWork()) off.releaseSync({ keep: strange > 0 });
   });
 
   function rpc(method, params, timeoutMs = 45_000) {
@@ -104,7 +104,19 @@ export function make({ settings, act }) {
     });
   }
 
-  async function server() {
+  // Starts the MCP server and selects a browser. With launch false it only looks: Chrome is not opened when none is
+  // connected, and nothing is selected then.
+  async function server({ launch = true } = {}) {
+    await connect();
+    while (!selected) {
+      const mine = !picking;
+      picking ??= pickBrowser(launch).finally(() => { picking = null; });
+      try { await picking; } catch (e) { killServer("no browser was selected"); throw e; }
+      if (mine) return;
+    }
+  }
+  let picking = null;
+  async function connect() {
     if (proc && ready) { await ready; return; }
     const p = spawn(bin(), ["--claude-in-chrome-mcp"], { stdio: ["pipe", "pipe", "ignore"] });
     proc = p;
@@ -126,7 +138,6 @@ export function make({ settings, act }) {
     ready = (async () => {
       await rpc("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "ask-kit-chrome", version: "0.1.0" } }, 20_000);
       p.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
-      await pickBrowser();
     })();
     try { await ready; } catch (e) { killServer("start failed"); throw e; }
   }
@@ -161,9 +172,10 @@ export function make({ settings, act }) {
     }
     return list.find((b) => b.isLocal);
   }
-  async function pickBrowser() {
+  async function pickBrowser(launch) {
     let list = await listRaw();
     let b = choose(list, wanted);
+    if (!b && !launch) return;
     if (!b) {
       // No local Chrome is connected and the question did not name another: open the local Chrome (its profile for the
       // signed-in claude account) and wait for its extension to connect. Never fall back to another machine's browser.
@@ -295,12 +307,13 @@ export function make({ settings, act }) {
   }
   // Chrome opens a link the person clicks in its newest window, and that is the hidden one while an ask runs. So when the
   // hidden window shows, twice in a row, a page that is no tab of the Claude group, it comes on their screen.
-  let watcher = null;
+  let watcher = null, strange = 0;
   function watchForLinks() {
     if (watcher) return;
     const plain = (s) => String(s ?? "").replace(/ - (Google Chrome|Chromium)$/, "").replace(/^https?:\/\//, "").replace(/\/$/, "");
-    let known = null, strange = 0, busy = false;
-    const end = () => { clearInterval(watcher); watcher = null; };
+    let known = null, busy = false;
+    strange = 0;
+    const end = () => { clearInterval(watcher); watcher = null; strange = 0; };
     watcher = setInterval(async () => {
       if (busy) return;
       busy = true;
@@ -338,13 +351,15 @@ export function make({ settings, act }) {
   const shape = (t) => ({ tabId: t.tabId, title: clip(t.title, 200), url: mask(clip(t.url, 400)), kitTab: owned.has(t.tabId) });
 
   // ---- the functions ------------------------------------------------------------------------
-  async function use(spec) { wanted = spec || null; if (proc) killServer("browser changed"); await server(); return { selected }; }
+  async function use(spec) { wanted = spec || null; if (proc) killServer("browser changed"); await server({ launch: false }); return { selected }; }
   async function browsers() {
-    await server();
+    await server({ launch: false });
     return { selected, browsers: (await listRaw()).map(({ deviceId, name, osPlatform, isLocal }) => ({ deviceId, name, osPlatform, isLocal, selected: deviceId === selected?.deviceId })) };
   }
   async function tabs() {
-    await server(); await sweep();
+    await server({ launch: false });
+    if (!selected) return { tabs: [], note: "No Chrome is connected on this machine, so Claude has no tabs open here. Chrome was not opened to look." };
+    await sweep();
     const g = await groupTabs(false);
     return {
       browser: selected?.name, platform: selected?.osPlatform,

@@ -57,6 +57,7 @@ declare const chrome: {
   // Give a tab you opened to the person: its window comes on their screen and closeAll() leaves it open. For a page they
   // must act on (a sign-in, a permission) or asked to have left open. On Hyprland the window is out of sight until then.
   show(tab: number): Promise<{ tabId: number; shown: boolean }>;
+  // tabs(), browsers() and profiles() only look: they never open Chrome.
   // Stop the MCP server now (it also stops by itself).
   stop(): Promise<{ stopped: boolean }>;
   // The live mapping of Chrome profile to account, as `chrome-profile list` prints it. No account is stored in the kit.
