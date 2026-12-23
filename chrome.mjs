@@ -12,6 +12,7 @@ import { spawn, execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { offscreen } from "./offscreen.mjs";
 
 const notInThisAsk = (what) => {
   throw new Error(`not in this ask: ${what} changes things, and the caller did not ask for a change (act: true), so nothing was done. Answer what you can, and say that this needs \`ask\` with act: true. Do not look for another way to do it.`);
@@ -84,7 +85,13 @@ export function make({ settings, act }) {
     waiting.clear();
     if (p) { try { p.kill("SIGKILL"); } catch { /* gone */ } }
   }
-  process.on("exit", () => { if (proc) { try { proc.kill("SIGKILL"); } catch { /* gone */ } } });
+  // Where the desktop allows it, the windows this kit causes stay out of sight while it works (offscreen.mjs).
+  const off = offscreen({ bin: settings?.HYPRCTL || "hyprctl" });
+  const othersWork = () => readTabs().some((e) => e.pid !== process.pid && alive(e.pid));
+  process.on("exit", () => {
+    if (proc) { try { proc.kill("SIGKILL"); } catch { /* gone */ } }
+    if (!othersWork()) off.releaseSync();
+  });
 
   function rpc(method, params, timeoutMs = 45_000) {
     if (!proc) throw new Error("no MCP server");
@@ -160,13 +167,15 @@ export function make({ settings, act }) {
     if (!b) {
       // No local Chrome is connected and the question did not name another: open the local Chrome (its profile for the
       // signed-in claude account) and wait for its extension to connect. Never fall back to another machine's browser.
-      await run(profileBin(), [], 20_000);
-      const until = Date.now() + (Number(settings?.LOCAL_WAIT_MS) || 20_000);
-      while (!b && Date.now() < until) {
-        await new Promise((r) => setTimeout(r, 1000));
-        list = await listRaw();
-        b = choose(list, wanted);
-      }
+      await off.hideNew("profile", async () => {
+        await run(profileBin(), [], 20_000);
+        const until = Date.now() + (Number(settings?.LOCAL_WAIT_MS) || 20_000);
+        while (!b && Date.now() < until) {
+          await new Promise((r) => setTimeout(r, 1000));
+          list = await listRaw();
+          b = choose(list, wanted);
+        }
+      });
       if (!b) throw new Error(`no local Chrome connected: none of ${list.map((x) => `${x.name} (${x.osPlatform})`).join(", ") || "no browsers"} is on this machine, and running ${profileBin()} did not bring its Claude in Chrome extension online within ${Math.round((Number(settings?.LOCAL_WAIT_MS) || 20_000) / 1000)} s. Nothing was done on another machine's browser; name it in the question (for example "on the Mac") to use it.`);
     }
     const r = readContent(await rpc("tools/call", { name: "select_browser", arguments: { deviceId: b.deviceId } }));
@@ -216,8 +225,8 @@ export function make({ settings, act }) {
   }
   // Closing the group's last tab closes its window, and the next ask then opens a new window: the person sees Chrome
   // windows open and close on every question. So the last tab is parked on a blank page instead, and the next ask takes
-  // it. If the blank page does not load, the tab is closed: a parked tab never keeps a signed-in page on screen. Call
-  // this only while holding the group lock.
+  // it. If the blank page does not load, the tab is closed: a parked tab never keeps a signed-in page on screen. A
+  // window the person cannot see is simply closed with its tab. Call this only while holding the group lock.
   const parkedFile = () => path.join(stateRoot(), "chrome-parked.json");
   const readParked = () => { try { return JSON.parse(fs.readFileSync(parkedFile(), "utf8")).id ?? null; } catch { return null; } };
   const writeParked = (id) => { try { fs.mkdirSync(stateRoot(), { recursive: true }); fs.writeFileSync(parkedFile(), JSON.stringify({ id })); } catch { /* best effort */ } };
@@ -238,7 +247,13 @@ export function make({ settings, act }) {
   }
   async function closeOrPark(id) {
     const g = await groupTabs(false);
-    if (g.tabs.length <= 1 && g.tabs.some((t) => t.tabId === id) && (await toBlank(id))) {
+    const last = g.tabs.length <= 1 && g.tabs.some((t) => t.tabId === id);
+    if (last && selected?.isLocal && (await off.hidden("claude")).length) {
+      const r = await call("tabs_close_mcp", { tabId: id });
+      await off.release();
+      return r;
+    }
+    if (last && (await toBlank(id))) {
       writeParked(id);
       return { isError: false, text: "parked: the Claude group's last tab is kept on a blank page so its window stays open" };
     }
@@ -274,7 +289,31 @@ export function make({ settings, act }) {
     await server();
     await sweep();
     for (const id of blank) return id;
-    return withGroupLock(newTabLocked);
+    const id = await withGroupLock(newTabLocked);
+    if (selected?.isLocal && (await off.hidden("claude")).length) watchForLinks();
+    return id;
+  }
+  // Chrome opens a link the person clicks in its newest window, and that is the hidden one while an ask runs. So when the
+  // hidden window shows, twice in a row, a page that is no tab of the Claude group, it comes on their screen.
+  let watcher = null;
+  function watchForLinks() {
+    if (watcher) return;
+    const plain = (s) => String(s ?? "").replace(/ - (Google Chrome|Chromium)$/, "").replace(/^https?:\/\//, "").replace(/\/$/, "");
+    let known = null, strange = 0, busy = false;
+    const end = () => { clearInterval(watcher); watcher = null; };
+    watcher = setInterval(async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        const [w] = await off.hidden("claude");
+        if (!w || !proc) return end();
+        if (w.title === known) { strange = 0; return; }
+        const g = await groupTabs(false);
+        if (!g.tabs.length || g.tabs.some((t) => [t.title, t.url].map(plain).includes(plain(w.title)))) { known = w.title; strange = 0; return; }
+        if (++strange > 1) { end(); await off.show(); }
+      } catch { /* the next round looks again */ } finally { busy = false; }
+    }, 1000);
+    watcher.unref?.();
   }
   async function newTabLocked() {
     const g = await groupTabs(false);
@@ -282,7 +321,8 @@ export function make({ settings, act }) {
     if (parked != null) { own(parked, true); return parked; }
     if (!g.tabs.length) {
       // no group yet: this creates one in a new window with one empty tab, which is the kit's own
-      const c = await groupTabs(true);
+      const c = selected?.isLocal ? await off.hideNew("claude", () => groupTabs(true)) : await groupTabs(true);
+      await off.dropLaunched();
       const t = c.tabs[0];
       if (!t) throw new Error(`could not create a tab group: ${clip(c.raw.text, 300)}`);
       own(t.tabId, true);
@@ -429,7 +469,15 @@ export function make({ settings, act }) {
     for (const id of ids) out.push(await close(id).catch((e) => ({ tabId: id, closed: false, said: e.message })));
     return { closed: out };
   }
-  async function stop() { for (const [, t] of idle) clearTimeout(t); idle.clear(); killServer("stopped by the kit"); return { stopped: true }; }
+  // Hands a tab over to the person: its window comes on their screen and closeAll() leaves the tab open.
+  async function show(tab) {
+    needTab(tab);
+    if (!owned.has(tab)) deny(`tab ${tab} was not opened by this kit`);
+    disown(tab);
+    if (selected?.isLocal) await off.show();
+    return { tabId: tab, shown: true };
+  }
+  async function stop() { clearInterval(watcher); watcher = null; for (const [, t] of idle) clearTimeout(t); idle.clear(); killServer("stopped by the kit"); return { stopped: true }; }
 
   // Scrolling, hovering and waiting on a page the kit opened are reads; on any other tab they need act.
   async function pointer(tab, action, o) {
@@ -534,16 +582,19 @@ export function make({ settings, act }) {
     if (connected.some((b) => b.isLocal) && (await profileIsOpen(account)))
       return { opened: false, said: "", connected, newBrowser: null, note: "that profile is already open, so no window was opened: open the page with open(url) and confirm the account it shows" };
     const before = ids(connected);
-    const r = await run(profileBin(), [String(account)], 20_000);
-    if (r.code !== 0) throw new Error(`chrome-profile ${account} failed: ${clip(r.err || r.out, 300)}`);
-    // the profile's extension takes a few seconds to connect: wait for a new browser here, the REPL has no timers
-    const waitMs = Number(settings?.LOCAL_WAIT_MS) || 20_000, until = Date.now() + waitMs;
-    let added;
-    do {
-      await new Promise((res) => setTimeout(res, 1000));
-      connected = await browsers().then((x) => x.browsers, () => connected);
-      added = connected.find((b) => !before.has(b.deviceId));
-    } while (!added && Date.now() < until);
+    const waitMs = Number(settings?.LOCAL_WAIT_MS) || 20_000;
+    let r, added;
+    await off.hideNew("profile", async () => {
+      r = await run(profileBin(), [String(account)], 20_000);
+      if (r.code !== 0) throw new Error(`chrome-profile ${account} failed: ${clip(r.err || r.out, 300)}`);
+      // the profile's extension takes a few seconds to connect: wait for a new browser here, the REPL has no timers
+      const until = Date.now() + waitMs;
+      do {
+        await new Promise((res) => setTimeout(res, 1000));
+        connected = await browsers().then((x) => x.browsers, () => connected);
+        added = connected.find((b) => !before.has(b.deviceId));
+      } while (!added && Date.now() < until);
+    });
     const out = { opened: true, said: clip(r.out.trim(), 300), connected, newBrowser: added ?? null };
     if (!added) out.note = `no new browser connected within ${Math.round(waitMs / 1000)} s: the profile was already connected, or its Claude in Chrome extension is signed in to another Claude account (the person must switch it)`;
     return out;
@@ -552,7 +603,7 @@ export function make({ settings, act }) {
   return {
     info: () => ({ claudeBin: settings?.CLAUDE_BIN, chromeProfile: profileBin(), selected, ownedTabs: [...owned], shotsFolder: shotsDir(), act: canAct }),
     use, browsers, tabs, open, go, text, tree, find, screenshot, zoom,
-    console: consoleMessages, network, scroll, hover, scrollTo, wait, close, closeAll, stop,
+    console: consoleMessages, network, scroll, hover, scrollTo, wait, close, closeAll, show, stop,
     profiles, openProfile, isLocal: (u) => { try { return /^(localhost|127(\.\d+){3}|\[?::1\]?)$/.test(new URL(u).hostname); } catch { return false; } },
     click, drag, type, key, formInput, js, upload, uploadImage, closeOther, navigateOther,
   };

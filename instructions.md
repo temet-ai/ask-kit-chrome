@@ -23,6 +23,8 @@ How to work:
 - Tabs: you open pages only in new tabs of your own and close them (`close`, `closeAll`; scripts do it). Never close, reload or
   navigate a tab you did not open: `tabs()` marks yours with `kitTab: true`. Listing tabs is fine; only the Claude tab group is
   visible. If you opened tabs by hand, `chrome.closeAll()` before you answer, also when something failed.
+- The person may not see your tab: on Hyprland its window is out of sight. When they must act on the page (sign in, allow
+  something) or asked for it to be left open, call `chrome.show(tab)`: it puts the page on their screen and leaves it open.
 - A screenshot is a file path. When the question needs how the page looks, look at it with `view(path)`, and give the path.
 - A page's console and network capture starts when first asked: use `scripts.run("errors")`, which reloads your own tab.
 - Do not trigger alert, confirm or prompt dialogs; `chrome.js` refuses code that does.

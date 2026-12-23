@@ -54,11 +54,14 @@ declare const chrome: {
   // Close a tab this kit opened. Always do this when finished; closeAll() closes every one.
   close(tab: number): Promise<{ tabId: number; closed: boolean; said: string }>;
   closeAll(): Promise<{ closed: object[] }>;
+  // Give a tab you opened to the person: its window comes on their screen and closeAll() leaves it open. For a page they
+  // must act on (a sign-in, a permission) or asked to have left open. On Hyprland the window is out of sight until then.
+  show(tab: number): Promise<{ tabId: number; shown: boolean }>;
   // Stop the MCP server now (it also stops by itself).
   stop(): Promise<{ stopped: boolean }>;
   // The live mapping of Chrome profile to account, as `chrome-profile list` prints it. No account is stored in the kit.
   profiles(): Promise<{ text: string }>;
-  // Open an account's Chrome profile (a window on the person's screen) and wait up to 20 s for a new browser to connect.
+  // Open an account's Chrome profile and wait up to 20 s for a new browser to connect.
   // A profile that is already open is left as it is (opened: false). It takes no URL: open the page with open(url) after.
   // Use the email from profiles(). newBrowser is the one that connected (pass its name to use()), or null with a note.
   openProfile(account: string): Promise<{ opened: boolean; said: string; connected: object[]; newBrowser: object | null; note?: string }>;

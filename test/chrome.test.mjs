@@ -12,7 +12,7 @@ const FAKE = path.join(path.dirname(fileURLToPath(import.meta.url)), "fake-claud
 let state, log;
 const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
 const names = () => calls().map((c) => c.name);
-const kit = (act = false, extra = {}) => make({ settings: { CLAUDE_BIN: FAKE, CHROME_PROFILE_BIN: "false", ...extra }, act });
+const kit = (act = false, extra = {}) => make({ settings: { CLAUDE_BIN: FAKE, CHROME_PROFILE_BIN: "false", HYPRCTL: "false", ...extra }, act });
 
 before(() => {
   state = fs.mkdtempSync(path.join(os.tmpdir(), "ask-kit-chrome-test-"));
@@ -277,3 +277,72 @@ test("openProfile opens no window for a profile that is already open, and never 
   assert.deepEqual(opens(), ["vimes@example.com"]);
   await k.stop();
 });
+
+// On a desktop that allows it, the person never sees the window the extension makes: it opens out of sight and is closed
+// after the ask. test/fake-hyprctl.mjs stands in for the desktop.
+const HYPRCTL = path.join(path.dirname(fileURLToPath(import.meta.url)), "fake-hyprctl.mjs");
+const onDesk = async (windows, fn) => {
+  const f = path.join(state, "desk.json");
+  fs.writeFileSync(f, JSON.stringify({ armed: null, windows })); fs.rmSync(process.env.FAKE_STATE, { force: true });
+  process.env.FAKE_DESK = f;
+  const get = () => JSON.parse(fs.readFileSync(f, "utf8"));
+  try { await fn(get, (g) => { const d = get(); g(d); fs.writeFileSync(f, JSON.stringify(d)); }); } finally { delete process.env.FAKE_DESK; fs.rmSync(process.env.FAKE_STATE, { force: true }); }
+};
+const linux = { skip: process.platform !== "linux" && "Hyprland is Linux only" };
+const MINE = { address: "0xa1", title: "Clacks - Google Chrome", tags: [] };
+
+test("the Claude window opens out of sight and is gone after the ask", linux, () => onDesk([MINE], async (desk) => {
+  const k = kit(false, { HYPRCTL });
+  await k.open("https://example.com");
+  assert.deepEqual(desk().windows.map((w) => [w.address, w.tags]), [["0xa1", []], ["0xc1", ["ask-kit-claude*"]]]);
+  await k.closeAll();
+  assert.deepEqual(desk().windows, [MINE]);
+  assert.equal(desk().armed, null, "no window of the person's is caught later");
+  await k.stop();
+}));
+
+test("a link the person opened in the hidden window is shown to them, not closed", linux, () => onDesk([MINE], async (desk, edit) => {
+  const k = kit(false, { HYPRCTL });
+  await k.open("https://example.com");
+  edit((d) => { Object.assign(d.windows[1], { link: true, title: "Their link - Google Chrome" }); });
+  await k.closeAll();
+  assert.deepEqual(desk().windows[1], { address: "0xc1", title: "Their link - Google Chrome", tags: [], link: true, workspace: "7" });
+  await k.stop();
+}));
+
+test("such a link comes on their screen while the ask still runs, and Claude's own pages do not", linux, () => onDesk([MINE], async (desk, edit) => {
+  const k = kit(false, { HYPRCTL }), wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  await k.open("https://example.com");
+  await wait(3500);
+  assert.deepEqual(desk().windows[1].tags, ["ask-kit-claude*"], "its own page keeps the window hidden");
+  edit((d) => { Object.assign(d.windows[1], { link: true, title: "Their link - Google Chrome" }); });
+  await wait(4000);
+  assert.equal(desk().windows[1].workspace, "7");
+  await k.closeAll(); await k.stop();
+}));
+
+test("show() puts the tab on the person's screen and leaves it open", linux, () => onDesk([MINE], async (desk) => {
+  const k = kit(false, { HYPRCTL });
+  const { tabId } = await k.open("https://example.com");
+  assert.deepEqual(await k.show(tabId), { tabId, shown: true });
+  await k.closeAll();
+  assert.equal(desk().windows[1].workspace, "7"); assert.deepEqual(desk().windows[1].tags, []);
+  assert.deepEqual((await k.tabs()).tabs.map((t) => t.tabId), [tabId]);
+  await k.stop();
+}));
+
+test("a profile window the kit had to open is hidden, and closed once the Claude window exists", linux, () => onDesk([MINE], async (desk) => {
+  const flag = path.join(state, "desk-local-up"), helper = path.join(state, "fake-desk-profile.mjs");
+  fs.rmSync(flag, { force: true });
+  fs.writeFileSync(helper, `#!/usr/bin/env node\nimport fs from "node:fs";const f=process.env.FAKE_DESK,d=JSON.parse(fs.readFileSync(f,"utf8"));d.windows.push({address:"0xb1",title:"New Tab - Google Chrome",tags:d.armed?["ask-kit-"+d.armed+"*"]:[]});d.armed=null;fs.writeFileSync(f,JSON.stringify(d));fs.writeFileSync(${JSON.stringify(flag)},"");\n`, { mode: 0o755 });
+  process.env.FAKE_LOCAL_FILE = flag;
+  try {
+    const k = kit(false, { HYPRCTL, CHROME_PROFILE_BIN: helper, LOCAL_WAIT_MS: 5000 });
+    await k.browsers();
+    assert.deepEqual(desk().windows[1], { address: "0xb1", title: "New Tab - Google Chrome", tags: ["ask-kit-profile*"] });
+    await k.open("https://example.com");
+    assert.deepEqual(desk().windows.map((w) => w.address), ["0xa1", "0xc1"]);
+    await k.closeAll(); assert.deepEqual(desk().windows, [MINE]);
+    await k.stop();
+  } finally { delete process.env.FAKE_LOCAL_FILE; }
+}));

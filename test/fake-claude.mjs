@@ -25,6 +25,11 @@ let selected = null, group = null, nextTab = 100;
 let tabs = new Map();
 const load = () => { if (SF && fs.existsSync(SF)) { const j = JSON.parse(fs.readFileSync(SF, "utf8")); group = j.group; nextTab = j.nextTab; tabs = new Map(j.tabs); } };
 const save = () => SF && fs.writeFileSync(SF, JSON.stringify({ group, nextTab, tabs: [...tabs] }));
+// FAKE_DESK: the desktop's windows, shared with fake-hyprctl.mjs. The group has its own window, as the extension makes it.
+const desk = (fn) => { const f = process.env.FAKE_DESK; if (f) { const d = JSON.parse(fs.readFileSync(f, "utf8")); fn(d); fs.writeFileSync(f, JSON.stringify(d)); } };
+const openWindow = () => desk((d) => { d.windows.push({ address: "0xc1", title: "New Tab - Google Chrome", tags: d.armed ? [`ask-kit-${d.armed}*`] : [] }); d.armed = null; });
+const titleWindow = (title) => desk((d) => { const w = d.windows.find((x) => x.address === "0xc1" && !x.link); if (w) w.title = `${title} - Google Chrome`; });
+const closeWindow = () => desk((d) => { d.windows = d.windows.filter((w) => w.address !== "0xc1" || w.link); });
 const NAG = "<system-reminder>You used a single tool call this turn. Prefer browser_batch.</system-reminder>";
 const ASK = "Before any browser action, you MUST call the AskUserQuestion tool with a question listing EVERY connected browser.";
 const ctx = (id) => ({ type: "text", text: `\n\nTab Context:\n${id ? `- Executed on tabId: ${id}\n` : ""}- Available tabs:\n${[...tabs].map(([i, t]) => `  • tabId ${i}: "${t.title}" ("${t.url}")`).join("\n")}` });
@@ -42,7 +47,7 @@ function tool(name, a) {
   if (name === "tabs_context_mcp") {
     if (!group) {
       if (!a.createIfEmpty) return [text("No MCP tab groups found. Use createIfEmpty: true to create a group."), text(NAG)];
-      group = 1; const id = nextTab++; tabs.set(id, { title: "New Tab", url: "chrome://newtab/" });
+      group = 1; openWindow(); const id = nextTab++; tabs.set(id, { title: "New Tab", url: "chrome://newtab/" });
     }
     return [text(JSON.stringify({ availableTabs: [...tabs].map(([tabId, t]) => ({ tabId, ...t })), tabGroupId: group })), ctx(), text(NAG)];
   }
@@ -51,7 +56,7 @@ function tool(name, a) {
   if (a.tabId != null && !tabs.has(a.tabId)) return { err: [text(`Tab ${a.tabId} is not in Claude's tab group for this session.`)] };
   const t = tabs.get(a.tabId);
   switch (name) {
-    case "navigate": { if (!/^https?:/.test(a.url)) return { err: [text(`Failed to navigate: Invalid URL: ${a.url}`)] }; const u = new URL(a.url).href; const p = PAGES[u] ?? { title: u, text: "" }; t.url = u; t.title = p.title; t.text = p.text; t.logs = []; return [text(`Navigated to ${u}`), ctx(a.tabId), text(NAG)]; }
+    case "navigate": { if (!/^https?:/.test(a.url)) return { err: [text(`Failed to navigate: Invalid URL: ${a.url}`)] }; const u = new URL(a.url).href; const p = PAGES[u] ?? { title: u, text: "" }; t.url = u; t.title = p.title; t.text = p.text; t.logs = []; titleWindow(t.title); return [text(`Navigated to ${u}`), ctx(a.tabId), text(NAG)]; }
     case "get_page_text": if (t.title === "Canvas") return { err: [text("No text content found. Page may contain only images, videos, or canvas-based content.")] }; return [text(`Title: ${t.title}\nURL: ${t.url}\nSource element: <body>\n---\n${t.text ?? ""}`), ctx(a.tabId)];
     case "read_page": return [text(`heading "${t.title}" [ref_1]\nlink "Learn more" [ref_2] href="https://iana.org/x?key=zzz"\n\nViewport: 100x100`), ctx(a.tabId)];
     case "find": if (/nothing/.test(a.query)) return { err: [text("No matching elements found. Try words that appear on the page, or use read_page to list its elements.")] }; return [text(`1 element shares words with the query:\nref_2 link "Learn more"`), ctx(a.tabId)];
@@ -67,7 +72,7 @@ function tool(name, a) {
       }
       return [text(`ran: ${a.text}`), ctx(a.tabId)];
     case "form_input": case "file_upload": case "upload_image": return [text("ok"), ctx(a.tabId)];
-    case "tabs_close_mcp": tabs.delete(a.tabId); if (!tabs.size) group = null; return [text(`Closed tab ${a.tabId}.`), ctx()];
+    case "tabs_close_mcp": tabs.delete(a.tabId); if (!tabs.size) { group = null; closeWindow(); } return [text(`Closed tab ${a.tabId}.`), ctx()];
   }
   return { err: [text(`unknown tool ${name}`)] };
 }
