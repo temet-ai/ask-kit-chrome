@@ -84,18 +84,20 @@ export function offscreen({ bin = "hyprctl" }) {
   }
   // Closes the profile window the kit had to open to reach the browser, once the Claude window exists. If it no longer
   // shows an empty tab, a page of the person's opened in it: it is shown instead.
-  async function dropLaunched() {
-    for (const w of await hidden("profile")) {
+  const dropLaunched = async () => dropEmpty(await hidden("profile"));
+  async function dropEmpty(list) {
+    for (const w of list) {
       if (/^New Tab/.test(w.title)) await ctl("dispatch", closeLua(w));
       else await ctl("eval", showLua(w, (await json("activeworkspace")).name));
     }
   }
-  // After the last Claude tab closed, its window closes too. One that stays open holds a tab of the person's (a link
-  // they opened meanwhile lands in the newest window), so it is shown.
+  // After the last Claude tab closed, its window closes too. When it was the profile's only window, Chrome keeps it with an
+  // empty tab: it is closed here. Any other page in it is the person's (a link they opened meanwhile lands in the newest
+  // window), so it is shown.
   async function release() {
     await dropLaunched();
     for (let i = 0; i < 10 && (await hidden()).length; i++) await sleep(150);
-    return show();
+    await dropEmpty(await hidden());
   }
   // At process exit, where nothing asynchronous runs any more. Tabs the ask forgot go with their window; one it meant for
   // the person was shown before. keep: the window holds a page of the person's, so it is shown.

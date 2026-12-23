@@ -12,6 +12,7 @@ import { spawn, execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { offscreen } from "./offscreen.mjs";
 
 const notInThisAsk = (what) => {
@@ -56,7 +57,8 @@ function parseTabContext(t) {
   return tabs;
 }
 
-export function make({ settings, act }) {
+let cleanerStarted = false;
+export function make({ settings, act, cleaner = false }) {
   const canAct = !!act;
   const bin = () => {
     const b = settings?.CLAUDE_BIN;
@@ -206,7 +208,17 @@ export function make({ settings, act }) {
       fs.writeFileSync(tabsFile(), JSON.stringify({ tabs: [...keep, ...[...owned].map((id) => ({ id, pid: process.pid }))] }));
     } catch { /* best effort */ }
   };
-  const own = (id, isBlank) => { owned.add(id); if (isBlank) blank.add(id); persist(); touch(id); };
+  // One cleaner per process, started with its first tab: it closes what this process leaves when it is killed (cleaner.mjs).
+  function startCleaner() {
+    if (cleaner || cleanerStarted) return;
+    cleanerStarted = true;
+    const { CLAUDE_BIN, CHROME_PROFILE_BIN, HYPRCTL } = settings ?? {};
+    const job = JSON.stringify({ pid: process.pid, parent: process.ppid, settings: { CLAUDE_BIN, CHROME_PROFILE_BIN, HYPRCTL } });
+    const p = spawn(process.execPath, [fileURLToPath(new URL("./cleaner.mjs", import.meta.url)), job], { detached: true, stdio: "ignore", cwd: os.tmpdir() });
+    p.on("error", () => {}); p.unref();
+  }
+  const leftBy = (pid) => readTabs().some((e) => e.pid === pid);
+  const own = (id, isBlank) => { startCleaner(); owned.add(id); if (isBlank) blank.add(id); persist(); touch(id); };
   const disown = (id) => { owned.delete(id); blank.delete(id); const t = idle.get(id); if (t) clearTimeout(t); idle.delete(id); persist(); };
   const touch = (id) => {
     if (!owned.has(id)) return;
@@ -621,5 +633,6 @@ export function make({ settings, act }) {
     console: consoleMessages, network, scroll, hover, scrollTo, wait, close, closeAll, show, stop,
     profiles, openProfile, isLocal: (u) => { try { return /^(localhost|127(\.\d+){3}|\[?::1\]?)$/.test(new URL(u).hostname); } catch { return false; } },
     click, drag, type, key, formInput, js, upload, uploadImage, closeOther, navigateOther,
+    ...(cleaner ? { leftBy, othersWork } : {}),
   };
 }

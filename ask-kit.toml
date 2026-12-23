@@ -1,6 +1,6 @@
 id = "temet.chrome"
 name = "chrome"
-version = "0.2.1"
+version = "0.2.2"
 min_ask_kit = "0.2.0"
 requires = ["node"]
 says = "pages that need the person's own signed-in Chrome (their accounts, cookies and open tabs), never a public page or a dev server, which the browser kit reads without a window: reading and operating them through Claude in Chrome, in a tab group of its own that leaves their mouse and keyboard alone: what a page that needs a login shows (the title, headings and text, the accessibility tree and the elements on it, a screenshot saved to a file, the console messages and network requests), which tabs are open in the Claude tab group, which Chrome profile belongs to which account, and on the Mac or the Linux browser; and, when asked to act, clicks, typing, key presses, filling in forms, adding to a basket, JavaScript, file uploads and closing or navigating tabs"

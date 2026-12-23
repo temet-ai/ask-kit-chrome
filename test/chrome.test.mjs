@@ -1,7 +1,7 @@
 // Offline tests against a fake `claude --claude-in-chrome-mcp` server (test/fake-claude.mjs). No browser, no network.
 // Run: node --test test/
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -358,4 +358,25 @@ test("a tab the ask forgot to close goes with its window when the ask ends", lin
     await k.open("https://example.com"); process.exit(0);`;
   execFileSync(process.execPath, ["--input-type=module", "-e", code], { env: process.env });
   assert.deepEqual(desk().windows, [MINE]);
+}));
+
+// A killed process cannot clean up after itself: the cleaner it started does.
+for (const signal of ["SIGTERM", "SIGKILL"]) test(`an ask killed with ${signal} leaves no tab and no window`, linux, () => onDesk([MINE], async (desk) => {
+  const code = `import { make } from ${JSON.stringify(new URL("../chrome.mjs", import.meta.url).href)};
+    const k = make({ settings: { CLAUDE_BIN: ${JSON.stringify(FAKE)}, CHROME_PROFILE_BIN: "false", HYPRCTL: ${JSON.stringify(HYPRCTL)} }, act: false });
+    await k.open("https://example.com"); console.log("open"); setInterval(() => {}, 1000);`;
+  const p = spawn(process.execPath, ["--input-type=module", "-e", code], { env: process.env, stdio: ["ignore", "pipe", "inherit"] });
+  await new Promise((r) => p.stdout.once("data", r));
+  assert.equal(desk().windows.length, 2);
+  p.kill(signal);
+  for (let i = 0; i < 60 && desk().windows.length > 1; i++) await new Promise((r) => setTimeout(r, 100));
+  assert.deepEqual(desk().windows, [MINE]);
+}));
+
+test("the profile's only window, which Chrome keeps with an empty tab, is closed too", linux, () => onDesk([MINE], async (desk, edit) => {
+  edit((d) => { d.lastWindow = true; });
+  const k = kit(false, { HYPRCTL });
+  await k.open("https://example.com"); await k.closeAll();
+  assert.deepEqual(desk().windows, [MINE]);
+  await k.stop();
 }));

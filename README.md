@@ -41,7 +41,8 @@ Restart your agents so `ask` lists `chrome`.
 Safety:
 
 - It opens your Chrome only for a page that needs you signed in. Public pages and dev servers go to the headless `browser` kit,
-  and asking which tabs or browsers are open never starts Chrome. Tabs an ask forgets are closed when it ends.
+  and asking which tabs or browsers are open never starts Chrome. Tabs an ask forgets are closed when it ends,
+  also when it is killed: a small process (`cleaner.mjs`) waits for the ask to be gone, closes what it left, and ends.
 - It opens pages in new tabs it creates and closes only those. It never closes, reloads or navigates a tab it did not open
   unless the caller asked for a change. Tabs a dead run left behind are closed by the next run; a live run's are not touched.
 - It selects the browser itself: the local one, or the one the question names ("on the Mac"). It never asks you to pick. If a page must be opened and no local Chrome is connected, it runs `chrome-profile` to open it and waits up to 20 s; it never falls back to another machine's browser.

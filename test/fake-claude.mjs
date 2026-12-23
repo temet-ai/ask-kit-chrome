@@ -31,7 +31,7 @@ const save = () => SF && put(SF, { group, nextTab, tabs: [...tabs] });
 const desk = (fn) => { const f = process.env.FAKE_DESK; if (f) { const d = JSON.parse(fs.readFileSync(f, "utf8")); fn(d); put(f, d); } };
 const openWindow = () => desk((d) => { d.windows.push({ address: "0xc1", title: "New Tab - Google Chrome", tags: d.armed ? [`ask-kit-${d.armed}*`] : [] }); d.armed = null; });
 const titleWindow = (title) => desk((d) => { const w = d.windows.find((x) => x.address === "0xc1" && !x.link); if (w) w.title = `${title} - Google Chrome`; });
-const closeWindow = () => desk((d) => { d.windows = d.windows.filter((w) => w.address !== "0xc1" || w.link); });
+const closeWindow = () => desk((d) => { if (d.lastWindow) { const w = d.windows.find((x) => x.address === "0xc1"); if (w) w.title = "New Tab - Google Chrome"; } else d.windows = d.windows.filter((w) => w.address !== "0xc1" || w.link); });
 const NAG = "<system-reminder>You used a single tool call this turn. Prefer browser_batch.</system-reminder>";
 const ASK = "Before any browser action, you MUST call the AskUserQuestion tool with a question listing EVERY connected browser.";
 const ctx = (id) => ({ type: "text", text: `\n\nTab Context:\n${id ? `- Executed on tabId: ${id}\n` : ""}- Available tabs:\n${[...tabs].map(([i, t]) => `  • tabId ${i}: "${t.title}" ("${t.url}")`).join("\n")}` });
