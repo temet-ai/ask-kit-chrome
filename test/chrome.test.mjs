@@ -258,3 +258,22 @@ test("openProfile waits for the profile's browser to connect and names it", asyn
     await again.stop();
   } finally { delete process.env.FAKE_EXTRA_FILE; }
 });
+
+// A page handed to the helper opens in a tab the kit does not own, and an open profile needs no second window.
+test("openProfile opens no window for a profile that is already open, and never hands the helper a page", async () => {
+  const dir = path.join(state, "chrome-user"), args = path.join(state, "helper-args"), helper = path.join(state, "fake-profile-list.sh");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(helper, `#!/bin/sh\necho "$@" >> "${args}"\n[ "$1" = list ] && printf 'Profile 3  vimes@example.com  Sam\\nProfile 4  rincewind@example.com  Rincewind\\n'\nexit 0\n`, { mode: 0o755 });
+  const k = kit(false, { CHROME_PROFILE_BIN: helper, CHROME_USER_DIR: dir, LOCAL_WAIT_MS: 1000 });
+  const opens = () => fs.readFileSync(args, "utf8").trim().split("\n").filter((l) => l !== "list");
+
+  fs.writeFileSync(path.join(dir, "Local State"), JSON.stringify({ profile: { last_active_profiles: ["Profile 4"] } }));
+  const r = await k.openProfile("rincewind@example.com", "https://example.com/dashboard");
+  assert.equal(r.opened, false); assert.match(r.note, /already open/);
+  assert.deepEqual(opens(), []);
+
+  const other = await k.openProfile("vimes@example.com", "https://example.com/dashboard");
+  assert.equal(other.opened, true);
+  assert.deepEqual(opens(), ["vimes@example.com"]);
+  await k.stop();
+});

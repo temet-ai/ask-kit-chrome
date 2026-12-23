@@ -514,18 +514,31 @@ export function make({ settings, act }) {
     if (r.code !== 0) throw new Error(`chrome-profile list failed: ${clip(r.err || r.out, 300)}`);
     return { text: r.out.trim() };
   }
-  // Opens that account's Chrome profile (a window on the person's screen) and says which browsers are connected after.
-  async function openProfile(account, url) {
+  // Whether Chrome has a window of that account's profile open now: the helper gives the profile's folder, and Chrome's own
+  // Local State lists the folders of the open profiles.
+  async function profileIsOpen(account) {
+    const want = String(account).toLowerCase();
+    const line = (await profiles().then((r) => r.text, () => "")).split("\n").find((l) => l.toLowerCase().split(/\s+/).includes(want));
+    const dir = /^(Default|Profile \d+)\b/.exec(line ?? "")?.[1];
+    if (!dir) return false;
+    const root = settings?.CHROME_USER_DIR || (process.platform === "darwin" ? path.join(os.homedir(), "Library", "Application Support", "Google", "Chrome") : path.join(os.homedir(), ".config", "google-chrome"));
+    try { return JSON.parse(fs.readFileSync(path.join(root, "Local State"), "utf8")).profile.last_active_profiles.includes(dir); } catch { return false; }
+  }
+  // Opens that account's Chrome profile (a window on the person's screen) and says which browsers are connected after. A
+  // profile that is already open and connected is left as it is. The helper is never given a page to open: that tab would
+  // not be the kit's, so nothing would ever close it.
+  async function openProfile(account) {
     if (!account || /^-/.test(String(account))) deny("name an account (an email address) as listed by profiles()");
-    const args = [String(account)];
-    if (url) args.push(checkUrl(url));
     const ids = (l) => new Set(l.map((b) => b.deviceId));
-    const before = ids(await browsers().then((x) => x.browsers, () => []));
-    const r = await run(profileBin(), args, 20_000);
+    let connected = await browsers().then((x) => x.browsers, () => []);
+    if (connected.some((b) => b.isLocal) && (await profileIsOpen(account)))
+      return { opened: false, said: "", connected, newBrowser: null, note: "that profile is already open, so no window was opened: open the page with open(url) and confirm the account it shows" };
+    const before = ids(connected);
+    const r = await run(profileBin(), [String(account)], 20_000);
     if (r.code !== 0) throw new Error(`chrome-profile ${account} failed: ${clip(r.err || r.out, 300)}`);
     // the profile's extension takes a few seconds to connect: wait for a new browser here, the REPL has no timers
     const waitMs = Number(settings?.LOCAL_WAIT_MS) || 20_000, until = Date.now() + waitMs;
-    let connected = [], added;
+    let added;
     do {
       await new Promise((res) => setTimeout(res, 1000));
       connected = await browsers().then((x) => x.browsers, () => connected);

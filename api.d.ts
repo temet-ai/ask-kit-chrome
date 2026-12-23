@@ -59,8 +59,9 @@ declare const chrome: {
   // The live mapping of Chrome profile to account, as `chrome-profile list` prints it. No account is stored in the kit.
   profiles(): Promise<{ text: string }>;
   // Open an account's Chrome profile (a window on the person's screen) and wait up to 20 s for a new browser to connect.
+  // A profile that is already open is left as it is (opened: false). It takes no URL: open the page with open(url) after.
   // Use the email from profiles(). newBrowser is the one that connected (pass its name to use()), or null with a note.
-  openProfile(account: string, url?: string): Promise<{ opened: boolean; said: string; connected: object[]; newBrowser: object | null; note?: string }>;
+  openProfile(account: string): Promise<{ opened: boolean; said: string; connected: object[]; newBrowser: object | null; note?: string }>;
   isLocal(url: string): boolean;
 
   // ---- acting: each needs act (ask with act: true) -----------------------------------------

@@ -2,8 +2,8 @@ The caller wants what a page shows in the person's own, signed-in Chrome, or whi
 
 - A page by URL: `await scripts.run("page", { url })`. Say `signInPage` if it came back true: the browser had no session for that
   site (or the wrong account), and say which account the page shows if it names one.
-- A question that names an account: `chrome.profiles()` gives the live profile-to-account mapping; `chrome.openProfile(account, url)`
-  opens that profile in a new window on the person's screen, so open only the one the question names, once, and never try
+- A question that names an account: `chrome.profiles()` gives the live profile-to-account mapping; `chrome.openProfile(account)`
+  opens that profile in a new window on the person's screen unless it is already open, so open only the one the question names, once, and never try
   profiles in turn to find a sign-in. Confirm the account on the page (its text, an avatar menu via `tree`) before you report account-specific
   content. If the page shows another account, say so and report nothing from it as that account's.
 - The Mac: `browser: "mac"`. Without it the Chrome on this machine is used.

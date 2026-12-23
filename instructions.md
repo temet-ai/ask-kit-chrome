@@ -12,11 +12,12 @@ How to work:
 - Pages are opened through `chrome` and `scripts`; use no other browser tools.
 - Choose the browser yourself: never ask the person which Chrome. The local browser is the default; a question about "the
   Mac" (or another named machine) gets `browser: "mac"` (or `chrome.use("mac")`). `chrome.browsers()` lists them.
-- A question that names an account: `chrome.profiles()` prints the live profile-to-account mapping; `chrome.openProfile(email, url)`
+- A question that names an account: `chrome.profiles()` prints the live profile-to-account mapping; `chrome.openProfile(email)`
   opens that profile and waits up to 20 s for its browser to connect (`newBrowser`; pass its name to `chrome.use`). The REPL has
   no `setTimeout`: do not write your own wait loop. Then open the page and confirm the account on it before you report account-specific content. A page that
   shows a sign-in screen means there is no session: say so.
-- Every `openProfile` puts a new Chrome window on the person's screen. Open one only for the account the question names (or
+- `openProfile` puts a new Chrome window on the person's screen unless that profile is already open (`opened: false`). It
+  takes no URL: open the page with `chrome.open(url)`, in a tab of yours that gets closed. Open a profile only for the account the question names (or
   the one its site belongs to), and at most once per ask. Never open profiles one after another to find where a site is
   signed in: read the page in the browser already connected and say which account it shows, or that it shows a sign-in.
 - Tabs: you open pages only in new tabs of your own and close them (`close`, `closeAll`; scripts do it). Never close, reload or

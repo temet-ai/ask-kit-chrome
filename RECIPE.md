@@ -28,7 +28,7 @@ types, sets form fields, runs JavaScript, uploads files, and closes or navigates
   did not open.
 - Writes screenshots to `$ASK_KIT_STATE/chrome-shots` and the ids of the tabs it opened, with the REPL's pid, to
   `$ASK_KIT_STATE/chrome-tabs.json` so a later run can close tabs a dead one left.
-- Runs `chrome-profile list` and `chrome-profile <email> [url]`. No email address or account name is stored in the kit.
+- Runs `chrome-profile list` and `chrome-profile <email>`, without a page to open. No email address or account name is stored in the kit.
 
 ## Rebuild it from an empty folder
 
